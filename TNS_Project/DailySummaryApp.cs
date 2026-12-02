@@ -180,11 +180,12 @@ namespace Time_Never_Stops
             if (!string.IsNullOrEmpty(DailySummaryStore.DayLabel))
                 AddLine(list, "TNSSummaryDay", DailySummaryStore.DayLabel, 20, MutedColor);
 
-            // Vanilla shows this on the sleep screen. Silent sleep never draws that screen, so
-            // without this line the loan-shark countdown and the Deep End kidnap arrive with no
-            // explanation whatsoever — see DailySummaryStore.OvernightMessage.
-            if (!string.IsNullOrEmpty(DailySummaryStore.OvernightMessage))
-                AddLine(list, "TNSSummaryOvernight", DailySummaryStore.OvernightMessage, 18, StoryColor);
+            // Vanilla shows these on the sleep screen or in a popup that waits for a click. Silent
+            // sleep never draws either, so without these lines a special-customer group turns up
+            // with no explanation whatsoever — see DailySummaryStore.StoryLines.
+            var story = DailySummaryStore.StoryLines;
+            for (int i = 0; i < story.Count; i++)
+                AddLine(list, $"TNSSummaryStory{i}", story[i], 18, StoryColor);
 
             // Rank-ups and region unlocks are reported here instead of interrupting the player with
             // their own full-screen canvases — see Patch_RankUpCanvas_StartEvent in Core.cs.

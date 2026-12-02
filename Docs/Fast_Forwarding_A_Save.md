@@ -7,6 +7,9 @@ own. This is the shortest route to each, written down once so it is not re-deriv
 
 Everything here is read out of `References\MONO\Assembly-CSharp\ScheduleOne\Console.cs` and
 `UI\ConsoleUI.cs` at 0.4.6f13. **None of it is a mod feature** — it is the game's own console.
+**Re-checked at 0.4.7f12 (b37): every command named below still exists**, and `forcesleep` now calls
+`SleepController.StartSleep()` — the same entry point the mod's 06:59 rollover uses, so it is the quickest
+way to run the b37 first-run checks without waiting for a morning.
 
 ---
 

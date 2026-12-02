@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.5.1] - Schedule I 0.4.7 Update - 2026-10-15
+
+### Added
+
+- Added special customer notices to the summary app instead of a popup.
+
+### Changed
+
+- Updated the mod for Schedule I 0.4.7f12.
+- Changed the clock to pause at 7:00 AM while the sleep screen is open.
+- Changed the 7:00 AM sleep screen to stop waiting for open menus to close.
+- Updated the required SteamNetworkLib to 1.6.0 and S1API to 3.2.1.
+
+### Notes
+
+- Not yet verified in a live round on either build.
+- The special customer arrival cutscene still plays with silent sleep on. This is intended.
+
 ## [1.5.0] - Daily Summary App & Silent Sleep - 2026-08-23
 
 > Supersedes 1.4.1, which was prepared but never published. Everything from it ships here, so

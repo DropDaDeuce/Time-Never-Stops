@@ -11,29 +11,39 @@ using UnityEngine;
 
 #if IL2CPP
 using TimeManager = Il2CppScheduleOne.GameTime.TimeManager;
+using SleepController = Il2CppScheduleOne.GameTime.SleepController;
 using EDay = Il2CppScheduleOne.GameTime.EDay;
 using Player = Il2CppScheduleOne.PlayerScripts.Player;
-using PlayerScript = Il2CppScheduleOne.PlayerScripts;
 using HUD = Il2CppScheduleOne.UI.HUD;
 using UI = Il2CppScheduleOne.UI;
 using GameManager = Il2CppScheduleOne.DevUtilities.GameManager;
 using Il2CppScheduleOne.DevUtilities;
 using PlayerCamera = Il2CppScheduleOne.PlayerScripts.PlayerCamera;
-using SleepCanvas = Il2CppScheduleOne.UI.SleepCanvas;
-using Employee = Il2CppScheduleOne.Employees.Employee;
+using MonoState = Il2CppScheduleOne.State.MonoState;
+using BlackOverlay = Il2CppScheduleOne.UI.BlackOverlay;
+using SleepMessage = Il2CppScheduleOne.UI.SleepMessage.SleepMessage;
+using SleepMessageInterface = Il2CppScheduleOne.UI.SleepMessage.SleepMessageInterface;
+using SpecialCustomerCutscene = Il2CppScheduleOne.SpecialCustomers.SpecialCustomerCutscene;
+using IncomingSpecialCustomerInfoPopup = Il2CppScheduleOne.SpecialCustomers.UI.IncomingSpecialCustomerInfoPopup;
+using OverlayCallback = Il2CppSystem.Action;
 using EMapRegion = Il2CppScheduleOne.Map.EMapRegion;
 #else // MONO
 using TimeManager = ScheduleOne.GameTime.TimeManager;
+using SleepController = ScheduleOne.GameTime.SleepController;
 using EDay = ScheduleOne.GameTime.EDay;
 using Player = ScheduleOne.PlayerScripts.Player;
-using PlayerScript = ScheduleOne.PlayerScripts;
 using HUD = ScheduleOne.UI.HUD;
 using UI = ScheduleOne.UI;
 using GameManager = ScheduleOne.DevUtilities.GameManager;
 using ScheduleOne.DevUtilities;
 using PlayerCamera = ScheduleOne.PlayerScripts.PlayerCamera;
-using SleepCanvas = ScheduleOne.UI.SleepCanvas;
-using Employee = ScheduleOne.Employees.Employee;
+using MonoState = ScheduleOne.State.MonoState;
+using BlackOverlay = ScheduleOne.UI.BlackOverlay;
+using SleepMessage = ScheduleOne.UI.SleepMessage.SleepMessage;
+using SleepMessageInterface = ScheduleOne.UI.SleepMessage.SleepMessageInterface;
+using SpecialCustomerCutscene = ScheduleOne.SpecialCustomers.SpecialCustomerCutscene;
+using IncomingSpecialCustomerInfoPopup = ScheduleOne.SpecialCustomers.UI.IncomingSpecialCustomerInfoPopup;
+using OverlayCallback = System.Action;
 using EMapRegion = ScheduleOne.Map.EMapRegion;
 #endif
 
@@ -79,24 +89,27 @@ namespace Time_Never_Stops
 
         private static MelonPreferences_Category cfgCategory;
         /// <summary>
-        /// Whether the mod replaces the game's sleep sequence with its silent equivalent.
+        /// Whether tonight's sleep should be hidden. Asked ONCE per night, at sleep start, by
+        /// SleepFlow.BeginNight, which latches the answer into SleepFlow.SilentSleepEngaged — read
+        /// that, not this, for "is tonight silent". This value can change underneath a running night
+        /// (the config hot-reloads within a second, the app can report a failure); the latch cannot.
         ///
-        /// READ THIS BEFORE CHANGING ANYTHING UNDER IT. "Silent" means the VISIBLE and BLOCKING
-        /// half only. Every callback the sleep flow drives still runs, in vanilla's order, because
-        /// the sleep flow is how the game does its day rollover: employees are unpaid again, NPCs
-        /// revive and heal, storage and vending machines tick over, wanted levels clear, the
-        /// player heals to full, cartel deals expire, quests advance — and the host writes the
-        /// save. See Patch_SleepCanvas_SleepStart.SilentSleepRoutine for the full accounting.
+        /// READ THIS BEFORE CHANGING ANYTHING UNDER IT. "Silent" means the VISIBLE and BLOCKING half
+        /// only. Since Schedule I 0.4.7 the game's own SleepController coroutine runs every night in
+        /// full, in vanilla order — OnSleepStart, the sleep events, the wake skip, OnSleepEnd, the
+        /// host's save, the post-sleep events — and silent sleep only stops it taking the screen.
+        /// See SleepFlow for the full accounting.
         ///
         /// THE THIRD CLAUSE IS NOT OPTIONAL, AND IT IS THE ONE THAT LOOKS WRONG UNTIL YOU CHECK.
         /// The vanilla summary popup cannot exist without the sleep screen: DailySummary.Start()
-        /// does State.InitializeDefaultParent(SleepCanvas.SleepingState), so Open() pushes onto a
-        /// state machine that silent sleep never puts on the stack — the popup would come up
-        /// unparented and the player could be left unable to dismiss it. So silent sleep engages
-        /// ONLY when the popup was going to stay hidden anyway: the phone app has taken over, or
-        /// the player set EnableDailySummaryAwake=false. Without S1API, or with a failed app, this
-        /// falls back to the vanilla sleep screen WITH its popup — the same fail-safe direction as
-        /// the rest of the app gate. The player is never left with no summary at all.
+        /// parents its state to SleepController.SleepingState, which silent sleep never pushes, so
+        /// the popup would open in a state that never becomes active — cursor locked, nothing to
+        /// click — while the sleep loop waits on it with no timeout. The night would never end. So
+        /// silent sleep engages ONLY when the popup was going to stay hidden anyway: the phone app
+        /// has taken over, or the player set EnableDailySummaryAwake=false. Without S1API, or with a
+        /// failed app, this falls back to the vanilla sleep screen WITH its popup — the same
+        /// fail-safe direction as the rest of the app gate. The player is never left with no
+        /// summary at all.
         /// </summary>
         internal static bool SilentSleepActive =>
             cfgMultiplierOnly?.Value != true
@@ -115,7 +128,6 @@ namespace Time_Never_Stops
 
         private bool _updatingPref;
         private bool _lastEnableSummaryAwake;
-        internal static bool SkipWakeFastForwardOnce;
 
         public const float DefaultSpeed = 1.0f;
         private const float MinSpeed = 0.1f;
@@ -357,6 +369,35 @@ namespace Time_Never_Stops
             TNSLog.Debug($"Init complete. DaySpeed={cfgDaySpeedStr.Value}, MultiplierOnly={cfgMultiplierOnly.Value}, " +
                          $"SummaryAwake={cfgEnableSummaryAwake.Value}, DebugLogging={cfgDebugLogging.Value}, " +
                          $"DailySummaryCutoff={FormatHHMM(cfgDailySummaryCutoffHHMM.Value)} ({cfgDailySummaryCutoffHHMM.Value:D4}).");
+
+            if (cfgDebugLogging.Value)
+                LogPatchedMethods();
+        }
+
+        /// <summary>
+        /// Debug only: lists every game method Harmony actually attached to.
+        ///
+        /// MelonLoader logs a patch that FAILS to attach as an error, but says nothing about the
+        /// ones that succeed, so a log could not show the difference between "attached" and "this
+        /// build never tried". After a game update that is the first question (see CLAUDE.md, Hard
+        /// rules), and this answers it in one line. Attached is not the same as firing — on IL2CPP
+        /// an inlined call site bypasses an attached patch — which is what the per-night
+        /// "Night starting" / "Silent sleep: ..." lines are for.
+        /// </summary>
+        private void LogPatchedMethods()
+        {
+            try
+            {
+                var targets = new List<string>();
+                foreach (var m in HarmonyInstance.GetPatchedMethods())
+                    targets.Add($"{m.DeclaringType?.Name}.{m.Name}");
+                targets.Sort(StringComparer.Ordinal);
+                TNSLog.Debug($"[Harmony] {targets.Count} game method(s) patched: {string.Join(", ", targets)}");
+            }
+            catch (Exception ex)
+            {
+                TNSLog.Debug($"[Harmony] Could not list patched methods: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -499,38 +540,40 @@ namespace Time_Never_Stops
             _timeSyncManager = null;
         }
 
+        /// <summary>
+        /// Edge-detects SleepController.IsSleepInProgress. Since 0.4.7 that stays true for the WHOLE
+        /// night — from StartSleep until the post-sleep events have finished and the coroutine resets
+        /// its phase — so the falling edge means "the night is completely over", which is exactly
+        /// what SleepFlow.EndNight needs.
+        ///
+        /// The rising edge is only a fallback. SleepFlow.BeginNight normally runs a frame earlier,
+        /// from the RpcLogic___StartSleep prefix, and EnsureNightStarted makes this call a no-op.
+        /// </summary>
         private IEnumerator SleepStateWatcher()
         {
             bool last = false;
-            TimeManager lastTm = null;
+            SleepController lastSc = null;
             while (true)
             {
-                while (TimeManager.Instance == null) { lastTm = null; last = false; yield return null; }
-                var tm = TimeManager.Instance;
-                if (tm != lastTm) { lastTm = tm; last = tm.IsSleepInProgress; }
-                bool cur = tm.IsSleepInProgress;
-                if (cur && !last) OnSleepStart();
-                else if (!cur && last) OnSleepEnd();
+                var sc = SleepController.Instance;
+                if (sc == null)
+                {
+                    // Scene unloaded mid-night (quit to menu). Close the night so no per-night latch
+                    // survives into the next save.
+                    if (last) SleepFlow.EndNight("SleepController gone");
+                    lastSc = null;
+                    last = false;
+                    yield return null;
+                    continue;
+                }
+
+                if (sc != lastSc) { lastSc = sc; last = sc.IsSleepInProgress; }
+                bool cur = sc.IsSleepInProgress;
+                if (cur && !last) SleepFlow.EnsureNightStarted();
+                else if (!cur && last) SleepFlow.EndNight("watcher");
                 last = cur;
                 yield return null;
             }
-        }
-
-        private void OnSleepStart()
-        {
-            var tm = TimeManager.Instance;
-            TNSLog.Debug($"Sleep start detected (watcher). IsHost={IsHost}, t={tm?.CurrentTime:D4}, day={tm?.CurrentDay}, elapsed={tm?.ElapsedDays}.");
-            Patch_Tick_XPMenu.SuppressDuringSleep(true);
-            Patch_Tick_XPMenu.MarkHandledForToday(); // Mark BEFORE sleep sequence completes
-        }
-
-        private void OnSleepEnd()
-        {
-            Patch_SleepCanvas_SleepStart.StopRoutine();
-            Patch_Tick_XPMenu.SuppressDuringSleep(false);
-            Patch_Tick_XPMenu.TryRunSleepEndCleanup("SleepStateWatcher");
-            SkipWakeFastForwardOnce = false;
-            TNSLog.Debug("Sleep end (SleepStateWatcher) -> cleanup delegated.");
         }
 
         public static bool TryParseFloatInvariant(string s, out float value) =>
@@ -673,7 +716,6 @@ namespace Time_Never_Stops
         public static bool startupSkip = true;
         private static int lastElapsedDays = -1;
         private static bool wouldFreeze = false;
-        private static bool _sleepEndCleanupDone = false;
 
         static Patch_Tick_XPMenu()
         {
@@ -685,8 +727,10 @@ namespace Time_Never_Stops
         {
             try
             {
+                // 0.4.7 replaced DailySummary.IsOpen with ISleepEvent.IsInProgress, which is true
+                // from StartEvent until the popup is closed.
                 var ds = NetworkSingleton<UI.DailySummary>.Instance;
-                return ds != null && ds.IsOpen;
+                return ds != null && ds.IsInProgress;
             }
             catch { return false; }
         }
@@ -695,179 +739,23 @@ namespace Time_Never_Stops
         {
             TNSLog.Debug($"{tag}: t={tm.CurrentTime:D4}, day={tm.CurrentDay}, elapsed={tm.ElapsedDays}, " +
                          $"firedToday={firedToday}, startupSkip={startupSkip}, suppress={suppressForSleep}, " +
-                         $"sleep={tm.IsSleepInProgress}, dsOpen={IsDailySummaryOpen()}, lastHHmm={lastHHmm}, " +
+                         $"sleep={SleepFlow.IsSleepInProgress}, dsOpen={IsDailySummaryOpen()}, lastHHmm={lastHHmm}, " +
                          $"lastElapsedDays={lastElapsedDays}, wouldFreeze={wouldFreeze}");
         }
 
-        public static void SuppressDuringSleep(bool on)
-        {
-            suppressForSleep = on;
-            if (on) _sleepEndCleanupDone = false; // new sleep cycle — reset so cleanup can fire again
-        }
+        public static void SuppressDuringSleep(bool on) => suppressForSleep = on;
 
+        /// <summary>
+        /// Marks today's rollover as done. Sets lastHHmm to the wake time on purpose: a night that
+        /// started at 23:00 would otherwise leave lastHHmm at 2300, the first minute after waking
+        /// (07:01) would read as a midnight wrap, re-arm the trigger, and start a second rollover
+        /// straight away.
+        /// </summary>
         public static void MarkHandledForToday()
         {
             firedToday = true;
-            lastHHmm = 700;
-            TNSLog.Debug("MarkHandledForToday: firedToday=true, lastHHmm=0700");
-        }
-
-        /// <summary>
-        /// Guards against the sleep-end cleanup firing multiple times per cycle (watcher +
-        /// PassMinute_Client RPC + SetHostSleepDone RPC can all fire in quick succession).
-        /// Returns true if cleanup ran, false if it was already done this cycle.
-        /// </summary>
-        public static bool TryRunSleepEndCleanup(string source)
-        {
-            if (_sleepEndCleanupDone)
-            {
-                TNSLog.Debug($"Sleep end cleanup already done this cycle — skipping ({source}).");
-                return false;
-            }
-            _sleepEndCleanupDone = true;
-
-            // Under silent sleep this whole path is not just unnecessary, it is HARMFUL.
-            // EnsureHUDReset re-locks the mouse, re-enables the inventory, forces CanMove and
-            // unloads the "Back" input module — all correct after vanilla's sleep screen has held
-            // the player captive, and all of it a random yank on a player who has been walking
-            // around uninterrupted the entire time. Silent sleep never touched the HUD, the
-            // camera, the cursor or the input stack, so there is nothing to put back.
-            if (Patch_SleepCanvas_SleepStart.SilentSleepEngaged)
-            {
-                TNSLog.Debug($"Sleep end cleanup skipped ({source}): silent sleep left the HUD alone.");
-                MarkHandledForToday();
-                return false;
-            }
-
-            TNSLog.Debug($"Sleep end cleanup running ({source}).");
-            MarkHandledForToday();
-            MelonCoroutines.Start(EnsureHUDResetWhenSettled(source));
-            return true;
-        }
-
-        /// <summary>
-        /// Waits for the game's own sleep coroutine to finish before forcing the HUD back.
-        ///
-        /// Every path into cleanup fires on SetHostSleepDone, and vanilla still has roughly 1.6s of
-        /// scripted tail to run after that: TimeLabel for 1s, onSleepEndFade, StopTransformOverride,
-        /// 0.1s, then SetReadyToSleep / StopTransformOverride(reenableCameraLook: true) /
-        /// RemoveScreen / RemoveActiveUIElement("Sleeping") / LerpBlackOverlay back in.
-        /// Running EnsureHUDReset at t=0 of that meant fighting it — and because "Sleeping" was still
-        /// registered, GetLocalActiveUICount() returned 1 and the reset took the wrong branch
-        /// (SetCanLook(false) + FreeMouse()), which vanilla then undid a moment later. That snap is
-        /// what the sleep-end jank actually was.
-        ///
-        /// So: let the game finish, and only step in if it does not. The timeout is what keeps the
-        /// original anti-hang behaviour — those guards are load-bearing, not defensive decoration.
-        /// </summary>
-        /// <summary>
-        /// The UI element SleepCanvas.SleepStart registers for the duration of its coroutine.
-        ///
-        /// It is removed THIRD-FROM-LAST, not last: SleepingState.PopFromDefaultParent() and a
-        /// 0.5s LerpBlackOverlay(0f, 0.5f) still follow it, so the screen stays black for about
-        /// another half second after this signal. That is fine for our purposes — EnsureHUDReset
-        /// touches the camera, mouse and inventory, none of which the fade owns — but the signal
-        /// means "the sleep coroutine reached its cleanup", not "the screen is clear".
-        /// </summary>
-        private const string SleepingUIElement = "Sleeping";
-
-        /// <summary>
-        /// Vanilla's tail after SetHostSleepDone is NOT a constant, which is what the old flat 6s
-        /// budget got wrong.
-        ///
-        ///   baseline                1f (TimeLabel) + 0.1f                        = 1.1s
-        ///   with a queued message   + 0.5 + 0.5 fade + displayTime + 0.5 fade + 0.5
-        ///
-        /// QueueSleepMessage's displayTime defaults to 3f, so the queued-message path needs ~6.1s
-        /// — just past the old 6s — and a longer message pushes it further. The result was
-        /// "Sleep sequence did NOT finish within 6s" on a perfectly healthy night, which is the
-        /// exact false alarm this routine exists to avoid.
-        ///
-        /// So: keep the short budget for the common case, and extend it when the game actually has
-        /// a message queued. SleepCanvas.QueuedSleepMessage is a public getter on both arms.
-        /// </summary>
-        private const float SleepSettleBudget = 6f;
-        private const float SleepSettleBudgetWithMessage = 20f;
-
-        private static float GetSleepSettleBudget()
-        {
-            try
-            {
-                var sc = Singleton<SleepCanvas>.Instance;
-                if (sc != null && !string.IsNullOrEmpty(sc.QueuedSleepMessage))
-                {
-                    TNSLog.Debug($"Sleep message queued; extending settle budget to {SleepSettleBudgetWithMessage:0}s.");
-                    return SleepSettleBudgetWithMessage;
-                }
-            }
-            catch (Exception ex)
-            {
-                // Reading it failed — take the LONGER budget. A late safety pass costs nothing;
-                // a spurious "did NOT finish" line in a log players attach to bug reports does.
-                TNSLog.Debug($"Could not read QueuedSleepMessage ({ex.Message}); using the extended settle budget.");
-                return SleepSettleBudgetWithMessage;
-            }
-            return SleepSettleBudget;
-        }
-
-        private static IEnumerator EnsureHUDResetWhenSettled(string source)
-        {
-            float maxWait = GetSleepSettleBudget();
-            float start = Time.realtimeSinceStartup;
-
-            // Wait for the GAME'S sleep sequence to finish, not for the screen to be empty.
-            // Those are different things: if the player had a menu open at 06:59 the sleep is
-            // deferred, proceeds on the ForceDailySummaryWhileInUITime cutoff, and that menu is
-            // STILL OPEN when sleep ends — so a plain "no active UI" test can never come true and
-            // every such day burns the full timeout and logs like a failure when nothing is wrong.
-            while (SleepUiStillRunning() && Time.realtimeSinceStartup - start < maxWait)
-                yield return null;
-
-            float waited = Time.realtimeSinceStartup - start;
-            TNSLog.Debug(SleepUiStillRunning()
-                ? $"Sleep sequence did NOT finish within {maxWait:0}s ({source}); forcing EnsureHUDReset (activeUI={GetLocalActiveUICountSafe()})."
-                : $"Sleep sequence finished after {waited:0.00}s ({source}); running EnsureHUDReset as a safety pass (activeUI={GetLocalActiveUICountSafe()}).");
-
-            EnsureHUDReset();
-        }
-
-        /// <summary>
-        /// True while the game still holds its "Sleeping" UI element.
-        ///
-        /// Falls back to the old "any UI at all" test if the list cannot be read — IL2CPP exposes
-        /// ActiveUIElements through an Il2CppSystem list, and a generic-collection access failing
-        /// on one arm only is exactly the parity trap this codebase keeps hitting. Degrading to
-        /// b12's behaviour is safe; throwing out of a coroutine is not.
-        /// </summary>
-        private static bool SleepUiStillRunning()
-        {
-            try
-            {
-                var cam = PlayerSingleton<PlayerCamera>.Instance;
-                if (cam == null) return false;
-
-                var elements = cam.ActiveUIElements;
-                if (elements == null) return false;
-
-                for (int i = 0; i < elements.Count; i++)
-                {
-                    if (string.Equals(elements[i], SleepingUIElement, StringComparison.Ordinal))
-                        return true;
-                }
-                return false;
-            }
-            catch (Exception ex)
-            {
-                TNSLog.Debug($"SleepUiStillRunning: could not read ActiveUIElements ({ex.Message}); " +
-                             "falling back to active-UI count.");
-                return GetLocalActiveUICountSafe() > 0;
-            }
-        }
-
-        private static int GetLocalActiveUICountSafe()
-        {
-            try { return Patch_SleepCanvas_SleepStart.GetLocalActiveUICount(); }
-            catch { return 0; }
+            lastHHmm = SleepFlow.WakeTime;
+            TNSLog.Debug($"MarkHandledForToday: firedToday=true, lastHHmm={SleepFlow.WakeTime:D4}");
         }
 
         [HarmonyPrefix]
@@ -886,6 +774,20 @@ namespace Time_Never_Stops
             if (Core.cfgMultiplierOnly?.Value == true)
                 return true; // vanilla behavior when multiplier-only mode
 
+            float staggerTime = TimeManager.MinuteDuration / (Time.timeScale * 0.9f);
+
+            // The wake hold goes FIRST, ahead of the 4AM bypass: a sleep that has run up to its own
+            // wake time must not advance, whatever the hour. This is the phantom-day fix — see
+            // SleepFlow.ShouldHoldClock.
+            if (SleepFlow.ShouldHoldClock(__instance, oldTime))
+            {
+                SleepFlow.OnClockHeld(oldTime);
+                // Exactly vanilla's own branch for a minute that does not pass: only the uncapped
+                // listeners tick, and nothing about the clock changes.
+                __instance.onUncappedMinutePass?.InvokeAllStaggered(staggerTime);
+                return false;
+            }
+
             wouldFreeze = (__instance.CurrentTime == 400) ||
                           (__instance.IsCurrentTimeWithinRange(400, 600) && !GameManager.IS_TUTORIAL);
 
@@ -900,7 +802,6 @@ namespace Time_Never_Stops
             // Mirror what RpcLogic___PassMinute_Client does in its happy path:
             // set CurrentTime from the RPC param first, then advance.
             TMAccess.SetCurrentTime(__instance, oldTime);
-            float staggerTime = TimeManager.MinuteDuration / (Time.timeScale * 0.9f);
             TMAccess.SetTimeOnCurrentMinute(__instance, 0f);
 
             if (__instance.CurrentTime == 2359)
@@ -946,34 +847,18 @@ namespace Time_Never_Stops
                 LogState("PassMinute/Postfix/start", __instance);
             lastHH = (int)(__instance.CurrentTime / 100);
 
-            // If guard stuck, clear it
-            if (suppressForSleep && !__instance.IsSleepInProgress)
-            {
-                TNSLog.Warning("Guard clear: suppressForSleep was true while not sleeping.");
-                suppressForSleep = false;
-            }
+            bool sleeping = SleepFlow.IsSleepInProgress;
 
-            // If HostDailySummaryDone but SleepInProgress still true (engine didn't clear), force it off.
-            try
-            {
-                if (__instance.IsSleepInProgress && __instance.HostSleepDone && !IsDailySummaryOpen())
-                {
-                    TMAccess.SetSleepInProgress(__instance, false);
-                    TNSLog.Warning("SleepInProgress stuck after host done; forced SleepInProgress=false.");
-                }
-            }
-            catch { /* ignore */ }
+            // The night is over but nobody closed it yet. The watcher normally does, on the frame the
+            // coroutine finishes; a minute can land in that one-frame gap. Closing it here is
+            // equivalent, and the watcher's own call then finds nothing left to do.
+            if (suppressForSleep && !sleeping)
+                SleepFlow.EndNight("PassMinute");
 
-            if (__instance.CurrentTime == Core.DailySummaryCutoffHHMM + 30)
-            {
-                MelonCoroutines.Start(ClosePostSleepCanvases());
-            }
-
-            if (__instance.IsSleepInProgress || suppressForSleep)
+            if (sleeping)
                 return;
 
-            var ds = NetworkSingleton<UI.DailySummary>.Instance;
-            if (ds != null && ds.IsOpen)
+            if (IsDailySummaryOpen())
             {
                 TNSLog.Debug("Skip: DailySummary is open.");
                 return;
@@ -995,43 +880,83 @@ namespace Time_Never_Stops
                 TNSLog.Debug("Rearm: midnight wrap detected (lastHHmm > hhmm).");
             }
 
-            if (!firedToday && __instance.CurrentTime > 658 && __instance.ElapsedDays > 0)
-            {
-                // HOST ONLY, and this guard is load-bearing. StartSleep is
-                // [ObserversRpc(RunLocally = true)]: when the host calls it every client runs
-                // RpcLogic___StartSleep anyway, so clients still get the awake daily summary.
-                // When a CLIENT calls it the RPC writer fails ("server is not active") and only
-                // the local logic runs — which sets IsSleepInProgress = true and then waits on
-                // HostSleepDone, a flag only the host ever sets (SleepCanvas.SleepStart, under
-                // if (InstanceFinder.IsServer)). With no host sleeping, that wait never ends and
-                // the client is stuck on a black "Waiting for host" overlay. The stuck-guard in
-                // this same postfix cannot rescue it either, because it requires HostSleepDone.
-                if (Core.IsHost)
-                {
-                    TNSLog.Debug($"Triggering StartSleep: t={__instance.CurrentTime:D4}, elapsed={__instance.ElapsedDays}, " +
-                                 $"dsOpen={IsDailySummaryOpen()}, suppress={suppressForSleep}");
-                    __instance.StartSleep();
-                }
-                else
-                {
-                    // Mark it handled locally so the client does not re-evaluate this every
-                    // minute for the rest of the day while it waits for the host's RPC.
-                    TNSLog.Debug($"Skipping StartSleep: not host (t={__instance.CurrentTime:D4}). " +
-                                 "Waiting for the host's ObserversRpc to drive the sleep flow.");
-                    firedToday = true;
-                }
-            }
+            if (!firedToday && hhmm > 658 && __instance.ElapsedDays > 0)
+                TriggerDayRollover(__instance);
 
             lastHHmm = hhmm;
         }
 
-        private static IEnumerator ClosePostSleepCanvases()
+        /// <summary>
+        /// The awake rollover: when the player has stayed up past 06:58, run the game's own night
+        /// so the day still turns over — employees, NPCs, deals, quests, the summary and the save
+        /// all hang off SleepController's events, and nothing else in the game fires them.
+        ///
+        /// HOST ONLY, and this guard is load-bearing. SleepController.StartSleep is
+        /// [ObserversRpc(RunLocally = true)]: when the host calls it every client runs the night as
+        /// well. When a CLIENT calls it the RPC writer refuses ("server is not active") and only the
+        /// local logic runs — a night on one machine whose clients wait on IsHostReadyToProceed, a
+        /// SyncVar only the host writes and which still holds LAST night's value. That client would
+        /// run OnSleepEnd with no wake skip behind it and fall out of step with the host.
+        ///
+        /// No menu deferral any more, deliberately. Up to 0.4.6 the mod held the sleep back while a
+        /// menu was open, because SleepCanvas trampled open menus. 0.4.7's state machine suspends
+        /// whatever was on top under SleepingState and restores it when the night ends — exactly
+        /// what the deferral was protecting — and starting late is now actively harmful: the night
+        /// must begin before 07:00 for its wake skip to land correctly (see SleepFlow.ShouldHoldClock).
+        /// </summary>
+        private static void TriggerDayRollover(TimeManager tm)
         {
-            var ds = NetworkSingleton<UI.DailySummary>.Instance;
-            if (ds != null && ds.IsOpen)
+            if (!Core.IsHost)
             {
-                ds.Close();
-                TNSLog.Debug($"{Core.DailySummaryCutoffHHMM + 30}: Closed DailySummary.");
+                // Mark it handled locally so the client does not re-evaluate this every minute for
+                // the rest of the day while it waits for the host's RPC.
+                firedToday = true;
+                TNSLog.Debug($"Skipping the day rollover: not host (t={tm.CurrentTime:D4}). " +
+                             "Waiting for the host's ObserversRpc to drive the night.");
+                return;
+            }
+
+            var sc = SleepController.Instance;
+            if (sc == null)
+            {
+                TNSLog.Debug($"Day rollover due at t={tm.CurrentTime:D4} but there is no SleepController yet; retrying next minute.");
+                return;
+            }
+
+            firedToday = true;
+            TNSLog.Debug($"Triggering the day rollover (SleepController.StartSleep): t={tm.CurrentTime:D4}, " +
+                         $"elapsed={tm.ElapsedDays}, silent={Core.SilentSleepActive}.");
+            try { sc.StartSleep(); }
+            catch (Exception ex) { TNSLog.Error($"Day rollover: StartSleep threw: {ex}"); }
+        }
+
+        /// <summary>
+        /// The ForceDailySummaryWhileInUITime release valve: closes post-sleep screens a player has
+        /// left open, so the night can finish and the morning can start.
+        ///
+        /// Driven by HELD minutes, not by the clock, and that is the only way it can still fire:
+        /// since 0.4.7 the clock is held at 07:00 while a night is running (SleepFlow.ShouldHoldClock),
+        /// so "08:30 on the clock" never arrives while one of these is open. SleepFlow counts the
+        /// minutes the hold swallowed and calls this when they reach the configured time + 30.
+        ///
+        /// Every call is the game's own close path, and each returns early unless its event really
+        /// is running, so a screen that is not open is left untouched. The 2s gaps let the sleep
+        /// loop move on to the next queued event (it waits 0.5s before each) before it is checked.
+        /// </summary>
+        internal static IEnumerator ClosePostSleepCanvases()
+        {
+            try
+            {
+                var ds = NetworkSingleton<UI.DailySummary>.Instance;
+                if (ds != null && ds.IsInProgress)
+                {
+                    ds.Close();
+                    TNSLog.Debug("Release valve: closed DailySummary.");
+                }
+            }
+            catch (Exception ex)
+            {
+                TNSLog.Warning($"Release valve: closing DailySummary failed: {ex.Message}");
             }
 
             yield return new WaitForSecondsRealtime(2f);
@@ -1043,84 +968,32 @@ namespace Time_Never_Stops
                 {
                     foreach (var r in ranks)
                     {
-                        if (r == null) continue;
-                        if (r.IsRunning || (r.Canvas != null && r.Canvas.enabled))
-                        {
-                            r.EndEvent();
-                            if (r.Canvas != null) r.Canvas.enabled = false;
-                            TNSLog.Debug($"{Core.DailySummaryCutoffHHMM + 30}: Closed RankUpCanvas.");
-                        }
+                        if (r == null || !r.IsInProgress) continue;
+                        r.EndEvent();
+                        TNSLog.Debug("Release valve: ended RankUpCanvas.");
                     }
                 }
             }
             catch (Exception ex)
             {
-                TNSLog.Warning($"CloseAllRankUpCanvases failed: {ex.Message}");
+                TNSLog.Warning($"Release valve: ending RankUpCanvas failed: {ex.Message}");
             }
 
             yield return new WaitForSecondsRealtime(2f);
 
-            var region = Singleton<UI.RegionUnlockedCanvas>.Instance;
-            if (region != null && region.IsRunning)
+            try
             {
-                region.EndEvent();
-                TNSLog.Debug($"{Core.DailySummaryCutoffHHMM + 30}: Closed RegionUnlockedCanvas.");
-            }
-        }
-
-        public static void EnsureHUDReset()
-        {
-            // This is now called from a deferred coroutine (EnsureHUDResetWhenSettled), so the
-            // session can have ended while it was waiting — quit to menu, save reload. None of
-            // these singletons are guaranteed any more, and an NRE here would surface as a
-            // Harmony-postfix error with no obvious cause. Guard every one.
-            if ((UnityEngine.Object)Player.Local == null)
-            {
-                TNSLog.Debug("EnsureHUDReset: no local player (session ended while waiting) — skipping.");
-                return;
-            }
-
-            // Player.CurrentBed was removed from the game in 0.4.6f13 — the game's own
-            // SleepCanvas.SleepStart dropped the same assignment. There is no replacement.
-            Player.Local.SetReadyToSleep(ready: false);
-
-            int activeUiCount = GetLocalActiveUICountSafe();
-            bool uiCleared = activeUiCount == 0;
-            TNSLog.Debug($"EnsureHUDReset: uiCleared={uiCleared} (activeUI={activeUiCount}).");
-
-            var cam = PlayerSingleton<PlayerCamera>.Instance;
-            if (cam != null)
-            {
-                cam.StopTransformOverride(0f, reenableCameraLook: true, returnToOriginalRotation: false);
-                if (uiCleared)
+                var region = Singleton<UI.RegionUnlockedCanvas>.Instance;
+                if (region != null && region.IsInProgress)
                 {
-                    cam.SetCanLook(canLook: true);
-                    cam.LockMouse();
-                }
-                else
-                {
-                    // Something is still holding a UI element. Leave the cursor usable rather than
-                    // locking the player into a screen they cannot interact with.
-                    cam.SetCanLook(canLook: false);
-                    cam.FreeMouse();
+                    region.EndEvent();
+                    TNSLog.Debug("Release valve: ended RegionUnlockedCanvas.");
                 }
             }
-
-            var inv = PlayerSingleton<PlayerScript.PlayerInventory>.Instance;
-            if (inv != null) inv.SetInventoryEnabled(enabled: true);
-
-            // 0.4.6f13 replaced UI.InputPromptsCanvas with UI.Input.InputPromptsManager, which
-            // has no parameterless UnloadModule — "Back" is the id the game's own SleepCanvas
-            // loads and unloads around the sleep flow.
-            var prompts = Singleton<UI.Input.InputPromptsManager>.Instance;
-            if (prompts != null) prompts.UnloadModule("Back");
-
-            var move = PlayerSingleton<PlayerScript.PlayerMovement>.Instance;
-            if (move != null) move.CanMove = true;
-
-            var sleepCanvas = SleepCanvas.Instance;
-            if (sleepCanvas != null && sleepCanvas.MenuContainer != null)
-                sleepCanvas.MenuContainer.gameObject.SetActive(false);
+            catch (Exception ex)
+            {
+                TNSLog.Warning($"Release valve: ending RegionUnlockedCanvas failed: {ex.Message}");
+            }
         }
     }
 
@@ -1142,22 +1015,21 @@ namespace Time_Never_Stops
         static Patch_RankUpCanvas_StartEvent() => PatchLogger.LogPatchLoad(nameof(Patch_RankUpCanvas_StartEvent));
 
         [HarmonyPrefix]
-        public static bool PostFix(UI.RankUpCanvas __instance)
+        public static bool Prefix(UI.RankUpCanvas __instance)
         {
-            // Gated on the SAME test as the daily-summary popup, which it did not used to be.
-            // The point of the phone app is that nothing seizes the screen at 07:00, and the
-            // rank-up canvas is a full-screen post-sleep event that does exactly that — Mathew hit
-            // it on the b23 run with the app installed and working. The rank-up now shows up as a
-            // line in the app instead; see DailySummaryStore.CaptureRankUp.
+            // Gated on the SAME test as the daily-summary popup. The point of the phone app is that
+            // nothing seizes the screen at 07:00, and since 0.4.7 this canvas queues itself EVERY
+            // night (it is the XP bar, not only the rank-up), with a Continue button. The rank-up
+            // shows up as a line in the app instead; see DailySummaryStore.CaptureRankUp.
             //
-            // Suppressing this is also SAFER than letting it run: SleepCanvas blocks on
-            // WaitUntil(() => !pse.IsRunning) and ONLY EndEvent() ever clears IsRunning, and
-            // EndEvent has no code callers at all (it is wired to a prefab animation event). Never
-            // starting the event means IsRunning stays false and the wait passes immediately.
-            if (DailySummaryPatch.ShouldSuppressSummaryUI())
+            // Suppressing it means NEVER STARTING it: StartEvent sets IsInProgress on its first line
+            // and only EndEvent (a prefab button, no code callers) clears it, while the sleep loop
+            // waits on IsInProgress with no timeout. EndEvent here is a no-op unless an earlier night
+            // left the canvas running, in which case it is the release.
+            if (DailySummaryPatch.ShouldSuppressSleepPopups())
             {
                 TNSLog.Debug("Rank Up Canvas Skipping");
-                __instance.Canvas.enabled = false;
+                if (__instance.Canvas != null) __instance.Canvas.enabled = false;
                 __instance.EndEvent();
                 return false; // Skip original method
             }
@@ -1173,12 +1045,12 @@ namespace Time_Never_Stops
         static Patch_RegionUnlockedCanvas_StartEvent() => PatchLogger.LogPatchLoad(nameof(Patch_RegionUnlockedCanvas_StartEvent));
 
         [HarmonyPrefix]
-        public static bool PostFix(UI.RegionUnlockedCanvas __instance)
+        public static bool Prefix(UI.RegionUnlockedCanvas __instance)
         {
             // Same reasoning as the rank-up canvas above. The unlocked region is reported in the
             // app instead — captured by Patch_RegionUnlockedCanvas_QueueUnlocked below, which runs
             // whether or not this canvas is allowed to draw.
-            if (DailySummaryPatch.ShouldSuppressSummaryUI())
+            if (DailySummaryPatch.ShouldSuppressSleepPopups())
             {
                 TNSLog.Debug("Region Unlocked Canvas Skipping");
                 __instance.EndEvent();
@@ -1187,6 +1059,34 @@ namespace Time_Never_Stops
 
             TNSLog.Debug("Region Unlocked Canvas Running");
             return true; // Run original method
+        }
+    }
+
+    /// <summary>
+    /// The incoming-special-customers notice, new in 0.4.7: a sleep event with a Continue button,
+    /// queued on the night a group starts heading to town. Suppressed and recorded for the app on
+    /// the same test as every other popup, for the same two reasons — and under silent sleep it is
+    /// not optional: its state is parented to SleepingState, which silent sleep never pushes, so it
+    /// would open with the cursor locked and the night would wait on its Continue button forever.
+    /// </summary>
+    [HarmonyPatch(typeof(IncomingSpecialCustomerInfoPopup), "StartEvent")]
+    public static class Patch_IncomingSpecialCustomerInfoPopup_StartEvent
+    {
+        static Patch_IncomingSpecialCustomerInfoPopup_StartEvent() =>
+            PatchLogger.LogPatchLoad(nameof(Patch_IncomingSpecialCustomerInfoPopup_StartEvent));
+
+        [HarmonyPrefix]
+        public static bool Prefix(IncomingSpecialCustomerInfoPopup __instance)
+        {
+            if (!DailySummaryPatch.ShouldSuppressSleepPopups())
+            {
+                TNSLog.Debug("Incoming special customers popup running.");
+                return true;
+            }
+
+            DailySummaryStore.NoteIncomingSpecialCustomers(__instance);
+            TNSLog.Debug("Incoming special customers popup skipped; recorded for the summary app.");
+            return false;
         }
     }
 
@@ -1214,14 +1114,14 @@ namespace Time_Never_Stops
     [HarmonyPatch(typeof(UI.DailySummary))]
     public static class DailySummaryPatch
     {
-        // Logged like the other patch classes so a log can prove the ClearStats hook attached.
+        // Logged like the other patch classes so a log can prove the capture hook attached.
         // Worth having: when the app showed nothing after a night, "did the capture patch even
         // load?" was the first question and nothing in the log answered it.
         static DailySummaryPatch() => PatchLogger.LogPatchLoad(nameof(DailySummaryPatch));
 
         /// <summary>
         /// Whether the vanilla summary UI — the popup AND the post-sleep canvases behind it —
-        /// should stay hidden this night.
+        /// should stay hidden this night, as far as the player's settings go.
         ///
         /// Two independent reasons, and they are NOT the same thing:
         ///   - the player turned the popup off (EnableDailySummaryAwake=false), the pre-existing
@@ -1229,10 +1129,8 @@ namespace Time_Never_Stops
         ///   - the phone app is up and has taken over as the place to read it.
         /// Multiplier-only mode outranks both and always yields vanilla behaviour.
         ///
-        /// ONE TEST FOR ALL THREE CANVASES ON PURPOSE. b23 gated only DailySummary on the app and
-        /// left RankUpCanvas and RegionUnlockedCanvas on the old config-only test, so with the app
-        /// working the player still got a full-screen interruption at 07:00 — which defeats the
-        /// entire point of the feature. If a fourth post-sleep canvas ever shows up, it gates here.
+        /// This is the input to Core.SilentSleepActive. The popups themselves gate on
+        /// ShouldSuppressSleepPopups below, which adds the one reason that is not a setting.
         /// </summary>
         internal static bool ShouldSuppressSummaryUI()
         {
@@ -1242,484 +1140,526 @@ namespace Time_Never_Stops
         }
 
         /// <summary>
-        /// Snapshot the day's numbers before the game destroys them.
+        /// THE test every sleep-event popup gates on — summary, rank-up, region, incoming special
+        /// customers. If a new one shows up in a game update, it gates here too.
         ///
-        /// ClearStats is the right hook and the only one: it is called from exactly one place —
-        /// SleepEnd(), wired in DailySummary.Start() to TimeManager.onSleepEnd — so it fires once
-        /// per night no matter which of the mod's three sleep-end paths got there first. Hooking
-        /// the sleep events instead would have made this a fourth racer against
-        /// TryRunSleepEndCleanup.
+        /// The extra clause is not a preference, it is a deadlock guard. Tonight's silent decision
+        /// is latched at sleep start, but ShouldSuppressSummaryUI can flip mid-night (config
+        /// hot-reload, the app reporting a failure). A popup that starts during a SILENT night opens
+        /// with no SleepingState under it — cursor locked, nothing clickable — and the sleep loop
+        /// waits on it with no timeout. So once a night is silent, every popup in it stays shut.
+        /// </summary>
+        internal static bool ShouldSuppressSleepPopups() =>
+            (SleepFlow.NightOpen && SleepFlow.SilentSleepEngaged) || ShouldSuppressSummaryUI();
+
+        /// <summary>
+        /// The popup's entry point since 0.4.7, when DailySummary became an ISleepEvent.
         ///
-        /// PREFIX, not postfix: a postfix would run after the values were wiped.
-        /// This never returns false — the game must always get its ClearStats.
+        /// THIS IS WHERE IT MUST BE STOPPED, NOT AT Open(). StartEvent sets IsInProgress = true and
+        /// THEN calls Open(); the sleep loop waits on IsInProgress with no timeout, and only Close()
+        /// clears it. Up to 0.4.6 the mod blocked Open() and Close() instead — against 0.4.7 that
+        /// leaves IsInProgress stuck true and the night never ends: no wake, no OnSleepEnd, no save.
+        /// A StartEvent that never runs never sets the flag, and the loop moves straight on.
         /// </summary>
         [HarmonyPrefix]
-        [HarmonyPatch("ClearStats")]
-        public static void ClearStatsPrefix(UI.DailySummary __instance)
+        [HarmonyPatch("StartEvent")]
+        public static bool StartEventPrefix()
         {
-            if (Core.cfgMultiplierOnly?.Value == true) return;
-            TNSLog.Debug("DailySummary.ClearStats reached — capturing the night's summary.");
-            DailySummaryStore.Capture(__instance);
-        }
-
-        [HarmonyPrefix]
-        [HarmonyPatch(nameof(UI.DailySummary.Open))]
-        public static bool OpenPrefix(UI.DailySummary __instance)
-        {
-            if (ShouldSuppressSummaryUI())
+            if (ShouldSuppressSleepPopups())
             {
-                TNSLog.Debug("Daily Summary Open Skipping");
-                return false; // This skips the original Open method
-            }
-            TNSLog.Debug("Daily Summary Open Running");
-            return true; // Run original method
-        }
-
-        [HarmonyPrefix]
-        [HarmonyPatch(nameof(UI.DailySummary.Close))]
-        public static bool ClosePrefix(UI.DailySummary __instance)
-        {
-            if (ShouldSuppressSummaryUI())
-            {
-                TNSLog.Debug("Daily Summary Close Skipping");
-                return false; // This skips the original Close method
-            }
-            TNSLog.Debug("Daily Summary Close Running");
-            return true; // Run original method
-        }
-    }
-
-    [HarmonyPatch(typeof(SleepCanvas), "SleepStart")]
-    public static class Patch_SleepCanvas_SleepStart
-    {
-        // Reflection handle to private SleepStart
-        private static readonly MethodInfo _miSleepStart =
-            AccessTools.Method(typeof(SleepCanvas), "SleepStart", Type.EmptyTypes);
-
-        // Allow original exactly once after deferral (avoid recursion)
-        private static readonly HashSet<SleepCanvas> _allowOnce = new HashSet<SleepCanvas>();
-        // Track deferral coroutines to avoid duplicates
-        private static readonly Dictionary<SleepCanvas, object> _gateRoutines = new Dictionary<SleepCanvas, object>();
-
-        // Short helper coroutine handle to stabilize look/mouse during sleep start
-        private static object _lookRoutine;
-
-        private static int AbsoluteCutoffHHMM => Core.DailySummaryCutoffHHMM;
-
-        [HarmonyPrefix]
-        public static bool Prefix(SleepCanvas __instance)
-        {
-            if (Core.cfgMultiplierOnly?.Value == true) return true;
-
-            // Latched for the night. TryRunSleepEndCleanup must answer the same question this
-            // prefix did, and Core.SilentSleepActive can legitimately change underneath it — the
-            // app can report a failure mid-night, and the config is hot-reloaded within a second.
-            SilentSleepEngaged = Core.SilentSleepActive;
-
-            if (SilentSleepEngaged)
-            {
-                // Replace the whole sequence rather than neutralise it piece by piece. Vanilla's
-                // visual half lives inside one long coroutine — black overlay, SleepingState push,
-                // AddActiveUIElement("Sleeping"), the timed labels — and a coroutine cannot be
-                // patched partway through. The deferral gate below is not needed either: it exists
-                // to stop the sleep screen stealing an open menu, and there is no longer a screen.
-                if (_silentRoutine != null)
-                {
-                    TNSLog.Debug("SleepStart: a silent sleep is already running; ignoring the repeat.");
-                    return false;
-                }
-                _silentRoutine = MelonCoroutines.Start(SilentSleepRoutine(__instance));
+                TNSLog.Debug("Daily Summary popup skipped (never started, so the night does not wait on it).");
                 return false;
             }
-
-            if (_allowOnce.Contains(__instance))
-            {
-                _allowOnce.Remove(__instance);
-                TNSLog.Debug("SleepStart: allowOnce pass-through.");
-                StartLookRoutine(__instance);
-                return true;
-            }
-
-            int activeUi = GetLocalActiveUICount();
-            if (activeUi > 0)
-            {
-                if (!_gateRoutines.ContainsKey(__instance))
-                {
-                    TNSLog.Debug($"SleepStart deferred: activeUI={activeUi}; starting gate routine.");
-                    var handle = MelonCoroutines.Start(WaitUntilMenusClosedThenRun(__instance));
-                    _gateRoutines[__instance] = handle;
-                }
-                return false;
-            }
-
-            TNSLog.Debug("SleepStart: proceeding (no active UI).");
-            StartLookRoutine(__instance);
+            TNSLog.Debug("Daily Summary popup running.");
             return true;
         }
 
-        private static void StartLookRoutine(SleepCanvas __instance)
-        {
-            if (_lookRoutine != null)
-                MelonCoroutines.Stop(_lookRoutine);
-            _lookRoutine = MelonCoroutines.Start(MakeThingsWorkRoutine(__instance));
-        }
-
-        public static void StopRoutine()
+        /// <summary>
+        /// Snapshot the day's numbers before the game destroys them.
+        ///
+        /// DailySummary.SleepEnd is subscribed to SleepController.OnSleepEnd and its whole body is
+        /// ClearStats(), so a PREFIX here runs once per night, on every machine, immediately before
+        /// the wipe.
+        ///
+        /// WHY SleepEnd AND NOT ClearStats, which this used to patch: SleepEnd is only ever reached
+        /// through the OnSleepEnd delegate, so nothing can bypass a patch on it, on either arm.
+        /// (ClearStats would ALSO have worked on IL2CPP 0.4.7 — b39's xref-cache decode showed the
+        /// compiler folded the two identical bodies into ONE native function, so a hook on either
+        /// hooks the body the delegate calls. Its CallerCount(0) is folding, not inlining. The
+        /// delegate target is still the safer choice: it cannot be folded away from its caller.)
+        ///
+        /// This never returns false — the game must always get its ClearStats.
+        /// </summary>
+        [HarmonyPrefix]
+        [HarmonyPatch("SleepEnd")]
+        public static void SleepEndPrefix(UI.DailySummary __instance)
         {
             if (Core.cfgMultiplierOnly?.Value == true) return;
-            if (_lookRoutine != null)
-            {
-                MelonCoroutines.Stop(_lookRoutine);
-                _lookRoutine = null;
-            }
-        }
-
-        private static IEnumerator MakeThingsWorkRoutine(SleepCanvas __instance)
-        {
-            const int frames = 3;
-            for (int i = 0; i < frames; i++)
-            {
-                try
-                {
-                    var cam = PlayerSingleton<PlayerCamera>.Instance;
-                    if (cam != null)
-                    {
-                        // CanLook and the mouse are independent knobs, and they must NOT both be on.
-                        // PlayerCamera.Update gates mouse-look on `CanLook && !transformOverriden` and
-                        // checks no UI state at all. The awake summary has no bed, so the transform is
-                        // not overridden — setting CanLook(true) alongside FreeMouse() meant one mouse
-                        // movement both drove the cursor and turned the player's head.
-                        bool summaryWillShow = Core.cfgEnableSummaryAwake?.Value != false;
-                        if (summaryWillShow)
-                        {
-                            // Summary is about to take the screen: cursor yes, head-turn no.
-                            cam.SetCanLook(canLook: false);
-                            cam.FreeMouse();
-                        }
-                        else
-                        {
-                            // Summary suppressed — hand control straight back and clear the fade,
-                            // so the player keeps playing as if nothing happened.
-                            cam.SetCanLook(canLook: true);
-                            cam.LockMouse();
-                            SCAccess.LerpBlackOverlay(__instance, 0f, 0.1f);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    TNSLog.Warning($"SleepStart look restore failed: {ex.Message}");
-                }
-                yield return null;
-            }
-            _lookRoutine = null;
-        }
-
-        private static IEnumerator WaitUntilMenusClosedThenRun(SleepCanvas sc)
-        {
-            const float pollInterval = 0.25f;
-            const float maxWait = 30f;
-            float startRT = Time.realtimeSinceStartup;
-
-            while (true)
-            {
-                if (sc == null) break; // Canvas destroyed
-
-                var tm = TimeManager.Instance;
-
-                bool cutoffReached = tm != null && tm.CurrentTime >= AbsoluteCutoffHHMM;
-                bool timeoutReached = Time.realtimeSinceStartup - startRT >= maxWait;
-                bool uiCleared = GetLocalActiveUICount() == 0;
-
-                if (uiCleared || cutoffReached || timeoutReached)
-                {
-                    if (uiCleared) TNSLog.Debug("SleepStart defer: UI cleared; proceeding.");
-                    if (cutoffReached) TNSLog.Debug($"SleepStart defer: cutoff {Core.FormatHHMM(AbsoluteCutoffHHMM)} reached; proceeding.");
-                    if (timeoutReached) TNSLog.Debug("SleepStart defer: timeout reached; proceeding.");
-
-                    // If already past 07:00 when finally entering SleepStart,
-                    // skip the game's SkipForwardToTime() to avoid rewinding time.
-                    if (tm != null && tm.CurrentTime > 700)
-                    {
-                        Core.SkipWakeFastForwardOnce = true;
-                        TNSLog.Debug("Guard set: will skip SkipForwardToTime (already past wake).");
-                    }
-
-                    _allowOnce.Add(sc);
-                    try
-                    {
-                        TNSLog.Debug("Deferred SleepStart: invoking private SleepStart via reflection...");
-                        _miSleepStart?.Invoke(sc, null);
-
-                        var tm2 = TimeManager.Instance;
-                        string ct = (tm2 != null) ? tm2.CurrentTime.ToString("D4") : "null";
-                        bool sip = tm2 != null && tm2.IsSleepInProgress;
-                        TNSLog.Debug($"Deferred SleepStart invoked. SleepInProgress={sip}, t={ct}");
-                    }
-                    catch (Exception ex)
-                    {
-                        TNSLog.Error($"Deferred SleepStart invoke failed: {ex.Message}");
-                    }
-                    break;
-                }
-
-                yield return new WaitForSecondsRealtime(pollInterval);
-            }
-            _gateRoutines.Remove(sc);
-        }
-
-        // Handle for the silent-sleep coroutine. Non-null means one is in flight; a second
-        // SleepStart in the same night is ignored rather than racing the first.
-        private static object _silentRoutine;
-
-        /// <summary>
-        /// Whether THIS night went down the silent path. Set by the prefix, read by
-        /// Patch_Tick_XPMenu.TryRunSleepEndCleanup, which runs later and must not re-decide.
-        /// </summary>
-        internal static bool SilentSleepEngaged { get; private set; }
-
-        /// <summary>
-        /// How long to wait for TimeManager's own WaitForSleepEnd to finish. Generous on purpose:
-        /// the last thing that coroutine does is SaveManager.Save(), whose first loop walks every
-        /// saveable with no yield, and on a large save that stall is seconds. Overrunning this is a
-        /// log line, never a corrective action.
-        /// </summary>
-        private const float SilentSleepEndBudgetHost = 30f;
-
-        /// <summary>
-        /// The client budget, and it is four times the host's for a reason that only shows up in a
-        /// MIXED LOBBY. A client waits on the host's SetHostSleepDone broadcast, so its wait is
-        /// really "how long does the HOST take" — and if the host is not running silent sleep (no
-        /// S1API, or EnableSilentSleep=false) the host is sitting in the full vanilla sleep screen,
-        /// which has its own 30s realtime deferral gate on top of the sequence itself. At 30s the
-        /// client would log a scary warning about a night that is merely slow, and then invoke
-        /// onSleepEndFade OUT OF ORDER — teleporting a Deep End player who has not "woken" yet.
-        ///
-        /// Still bounded, deliberately: an unbounded WaitUntil is the exact deadlock class the
-        /// vanilla sleep flow is riddled with (see the sleep note in CLAUDE.md).
-        /// </summary>
-        private const float SilentSleepEndBudgetClient = 120f;
-
-        /// <summary>
-        /// The silent replacement for SleepCanvas's Sleep() coroutine.
-        ///
-        /// WHAT IS DROPPED — all of it presentation or blocking, none of it state:
-        ///   the black overlay and its two 0.5s fades; SleepingState.PushToDefaultParent() (the
-        ///   HUD drop and the cursor); AddActiveUIElement("Sleeping"); the "Back" input-prompt
-        ///   unload; TimeLabel/WakeLabel and their 1s hold; StopTransformOverride; the queued
-        ///   post-sleep canvases; DailySummary.Open(); every WaitForSecondsRealtime.
-        ///
-        /// WHAT IS KEPT, AND WHY EACH ONE HAD TO BE — every item here was traced through the
-        /// 0.4.6f13 decompile, because "bypass sleep" quietly means "bypass the day rollover":
-        ///
-        ///   * onSleepStart (fired by TimeManager before we are even called, so untouched) —
-        ///     wanted level and crimes cleared, NPCs revived and healed, bodies sent to the
-        ///     medical centre, storage entities emptied, vending machines and ATMs ticked,
-        ///     customer addiction decayed, trash regenerated, sewer mushrooms respawned,
-        ///     tutorial keyframe advanced, Quest_TheDeepEnd's kidnap message queued.
-        ///   * onSleepFullyFaded — NOT cosmetic despite the name. PlayerHealth subscribes to it
-        ///     with SetHealth(100f). Skip it and sleeping stops healing you.
-        ///   * SetHostSleepDone(true) — the ONLY thing in the entire game that releases
-        ///     TimeManager's WaitForSleepEnd, and therefore the only route to onSleepEnd AND to
-        ///     SaveManager.Save(). onSleepEnd is where EMPLOYEES ARE MARKED UNPAID FOR THE NEW DAY
-        ///     (Employee.OnSleepEnd -> PaidForToday = false), where DailySummary.ClearStats runs
-        ///     (our capture hook), where cartel deals go overdue or expire, where the mix
-        ///     operation is re-driven, and where three quests check their start conditions.
-        ///     Bypassing SleepCanvas without calling this would have silently frozen all of it.
-        ///   * onSleepEndFade — story logic, not a fade. Quest_SinkOrSwim.CheckArrival spawns the
-        ///     loan-shark vehicle and completes its entry; Quest_TheDeepEnd.SleepFadeOut teleports
-        ///     the player to the Thomas meeting. Skip it and the main story dead-ends.
-        ///   * Both UnityEvents are also prefab-wired, so there may be listeners no decompile can
-        ///     show. Invoking them rather than reimplementing their known subscribers is the only
-        ///     way to keep those too.
-        ///
-        /// The post-sleep canvases are the one thing dropped on purpose after checking: both
-        /// RankUpCanvas.StartEvent and RegionUnlockedCanvas.StartEvent were read in full and are
-        /// pure presentation — sliders, labels, sounds, animations. Their content is captured into
-        /// the phone app instead (DailySummaryStore.CaptureRankUp / NoteRegionUnlocked), and they
-        /// are kept out of the queue entirely by Patch_SleepCanvas_AddPostSleepEvent.
-        /// </summary>
-        private static IEnumerator SilentSleepRoutine(SleepCanvas sc)
-        {
-            // Resume on the NEXT frame. MelonCoroutines.Start runs the body up to the first yield
-            // synchronously, and we are standing inside SleepCanvas.SleepStart — which is the
-            // FIRST onSleepStart subscriber, because SleepCanvas subscribes in Awake and everything
-            // else subscribes in Start. Nothing else that hangs off onSleepStart has run yet:
-            // not Player.SleepStart, and not Quest_TheDeepEnd.BeforeSleep, which is what queues
-            // the kidnap message we are about to read.
-            yield return null;
-
-            TNSLog.Debug("Silent sleep: vanilla sleep sequence bypassed; running the callbacks by hand.");
-
-            var tm = TimeManager.Instance;
-            if (tm == null)
-            {
-                TNSLog.Warning("Silent sleep: no TimeManager — aborting. The night will not complete.");
-                _silentRoutine = null;
-                yield break;
-            }
-
-            // Vanilla's SleepStart body minus its visual half. SetReadyToSleep(false) matters in
-            // multiplayer (it is what stops the host re-entering sleep immediately), and the menu
-            // removal closes the sleep screen if the player happened to have it open.
-            try
-            {
-                if ((UnityEngine.Object)Player.Local != null)
-                    Player.Local.SetReadyToSleep(ready: false);
-
-                if (sc != null && sc.MenuState != null)
-                    sc.MenuState.RemoveFromDefaultParent();
-            }
-            catch (Exception ex)
-            {
-                TNSLog.Warning($"Silent sleep: menu teardown failed (continuing): {ex.Message}");
-            }
-
-            // Lift tonight's story text off the canvas before anything can overwrite it, and clear
-            // it so it is not shown twice. Read AFTER the yield above, so Quest_TheDeepEnd has had
-            // its chance to queue one; read BEFORE onSleepEndFade below, which is where
-            // Quest_SinkOrSwim queues TOMORROW's — that one must survive untouched.
-            string overnightMessage = ReadAndClearSleepMessage(sc);
-
-            // Not cosmetic: PlayerHealth.SetHealth(100f) is a listener on this.
-            try { sc?.onSleepFullyFaded?.Invoke(); }
-            catch (Exception ex) { TNSLog.Error($"Silent sleep: onSleepFullyFaded threw: {ex}"); }
-
-            // Hand the message to the store BEFORE releasing sleep end: the capture that folds it
-            // into the summary runs inside onSleepEnd, which the next few lines trigger.
-            DailySummaryStore.NoteOvernightMessage(overnightMessage);
-
-            // The release valve. Host only, mirroring vanilla's own InstanceFinder.IsServer guard —
-            // a client calling this fails in the RPC writer. A client does not need to: the host's
-            // ObserversRpc sets HostSleepDone on every machine, which frees each client's own copy
-            // of WaitForSleepEnd, so onSleepEnd fires everywhere. Only the host saves.
-            if (Core.IsHost)
-            {
-                TNSLog.Debug("Silent sleep: host — SetHostSleepDone(true); onSleepEnd and the daily save follow.");
-                try { tm.SetHostSleepDone(true); }
-                catch (Exception ex) { TNSLog.Error($"Silent sleep: SetHostSleepDone failed: {ex}"); }
-            }
-            else
-            {
-                TNSLog.Debug("Silent sleep: client — waiting for the host's SetHostSleepDone RPC.");
-            }
-
-            // IsSleepInProgress going false is the observable proof that WaitForSleepEnd ran to
-            // completion, i.e. that onSleepEnd fired and (on the host) the save was written. There
-            // is no other signal, and no session can run this game, so this is the log line to look
-            // for. The "Daily summary captured" line from the ClearStats hook is the corroborator.
-            float budget = Core.IsHost ? SilentSleepEndBudgetHost : SilentSleepEndBudgetClient;
-            float start = Time.realtimeSinceStartup;
-            while (tm != null && tm.IsSleepInProgress && Time.realtimeSinceStartup - start < budget)
-                yield return null;
-
-            float waited = Time.realtimeSinceStartup - start;
-            if (tm != null && tm.IsSleepInProgress)
-            {
-                TNSLog.Warning($"Silent sleep: sleep end did NOT complete within {budget:0}s. " +
-                               "onSleepEnd and the daily save may not have run this night. " +
-                               (Core.IsHost
-                                    ? "This machine is the host, so SetHostSleepDone(true) was sent — suspect the patch or a throwing subscriber."
-                                    : "This machine is a client; the host never flagged sleep done."));
-            }
-            else
-            {
-                TNSLog.Debug($"Silent sleep: sleep end completed after {waited:0.00}s (save included on the host).");
-            }
-
-            // Story logic, and it runs AFTER sleep end in vanilla too. Quest_SinkOrSwim queues
-            // tomorrow's message from in here, which is why the read above had to come first.
-            try { sc?.onSleepEndFade?.Invoke(); }
-            catch (Exception ex) { TNSLog.Error($"Silent sleep: onSleepEndFade threw: {ex}"); }
-
-            if (!string.IsNullOrEmpty(overnightMessage))
-                TNSLog.Msg($"Overnight: {overnightMessage}");
-
-            _silentRoutine = null;
-        }
-
-        /// <summary>
-        /// Takes the pending sleep message off the canvas and blanks it.
-        ///
-        /// The setter is protected, but QueueSleepMessage(string, float) is public on both arms and
-        /// writes the same field, so an empty string through it is the supported way to clear.
-        /// </summary>
-        private static string ReadAndClearSleepMessage(SleepCanvas sc)
-        {
-            try
-            {
-                if (sc == null) return null;
-                string msg = sc.QueuedSleepMessage;
-                if (string.IsNullOrEmpty(msg)) return null;
-                sc.QueueSleepMessage(string.Empty, 0f);
-                return msg;
-            }
-            catch (Exception ex)
-            {
-                TNSLog.Warning($"Silent sleep: could not read the queued sleep message: {ex.Message}");
-                return null;
-            }
-        }
-
-        public static int GetLocalActiveUICount()
-        {
-            try
-            {
-                // activeUIElements went private in 0.4.6f13; ActiveUIElementCount is the public
-                // accessor and exists on both the Mono assembly and the Il2Cpp interop wrapper.
-                var cam = PlayerSingleton<PlayerCamera>.Instance;
-                return cam != null ? cam.ActiveUIElementCount : 0;
-            }
-            catch { return 0; }
+            SleepFlow.SleepEndReached = true;
+            TNSLog.Debug("DailySummary.SleepEnd reached — capturing the night's summary before ClearStats wipes it.");
+            DailySummaryStore.Capture(__instance);
         }
     }
 
     /// <summary>
-    /// Stops the post-sleep canvases queueing themselves while silent sleep is active.
+    /// The mod's side of the night, as of Schedule I 0.4.7. READ THIS BEFORE TOUCHING SLEEP.
     ///
-    /// Vanilla drains this queue inside SleepCanvas's coroutine — the coroutine silent sleep does
-    /// not run — so without this the list grows by one RankUpCanvas entry EVERY NIGHT and is never
-    /// cleared. Turning silent sleep off later would then fire a whole backlog of identical events
-    /// at the first real sleep. Blocking the add is cleaner than reaching for the private list, and
-    /// it needs no reflection and no #if.
+    /// 0.4.7 DELETED SleepCanvas and moved the whole sequence into GameTime.SleepController, a
+    /// NetworkSingleton whose StartSleep ObserversRpc runs one coroutine on every machine:
     ///
-    /// Nothing is lost: both StartEvent bodies were read in full and are pure presentation, and
-    /// the mod already suppresses them. RegionUnlockedCanvas.QueueUnlocked still completes, so
-    /// Patch_RegionUnlockedCanvas_QueueUnlocked still captures the region for the phone app.
+    ///   RpcLogic___StartSleep  phase=Starting; push SleepingState; BlackOverlay.Open; host:
+    ///                          IsHostReadyToProceed=false; OnSleepStart; start the coroutine.
+    ///   coroutine              0.5s; phase=RunningSleepEvents; each queued ISleepEvent by
+    ///                          EventOrder (0.5s, StartEvent, WaitUntil(!IsInProgress) — NO TIMEOUT);
+    ///                          host: IsHostReadyToProceed=true / client: wait for it behind
+    ///                          "Waiting for host..."; 0.5s; host: SkipToTimeAndSync(700) and
+    ///                          Sleep_Count++; SetReadyToSleep(false); OnSleepEnd; host: Save();
+    ///                          0.5s; each post-sleep event; OnPostSleepEventsComplete;
+    ///                          BlackOverlay.Close; StopTransformOverride(0, false); pop
+    ///                          SleepingState; phase=None.
+    ///
+    /// Unlike SleepCanvas, logic and presentation are now SEPARATE CALLS, so the mod no longer
+    /// re-implements the night as b26 had to. Vanilla's coroutine runs in full every night — every
+    /// callback, the wake skip, the save — and silent sleep intercepts only the presentation, each
+    /// piece with its own narrow patch:
+    ///   SleepingState push / pop ............. Patch_MonoState_PushToDefaultParent / _Pop
+    ///   the fade to black as the night starts . Patch_BlackOverlay_Open
+    ///   "Waiting for host..." on a client ..... Patch_SleepMessageInterface_Open / _Close
+    ///   the camera reset at the very end ...... Patch_PlayerCamera_StopTransformOverride
+    ///   the popups and the overnight text ..... their StartEvent prefixes, content kept for the app
+    ///
+    /// TWO RULES, both from the decompile rather than from play:
+    ///  * A suppressed sleep event must NEVER START. See DailySummaryPatch.StartEventPrefix.
+    ///  * The clock must not run past the wake time during a sleep. See ShouldHoldClock.
     /// </summary>
-    [HarmonyPatch(typeof(SleepCanvas), "AddPostSleepEvent")]
-    public static class Patch_SleepCanvas_AddPostSleepEvent
+    internal static class SleepFlow
     {
-        static Patch_SleepCanvas_AddPostSleepEvent() => PatchLogger.LogPatchLoad(nameof(Patch_SleepCanvas_AddPostSleepEvent));
+        /// <summary>
+        /// SleepController.WakeTime. A const on both arms, mirrored rather than read because a const
+        /// has no storage for Il2CppInterop to read through. The tutorial wakes at 03:00 instead,
+        /// which is why the hold stands aside in the tutorial.
+        /// </summary>
+        internal const int WakeTime = 700;
 
-        [HarmonyPrefix]
-        public static bool Prefix() => !Core.SilentSleepActive;
-    }
+        /// <summary>True from the start of a night until it is completely over.</summary>
+        internal static bool NightOpen { get; private set; }
 
-    [HarmonyPatch(typeof(TimeManager), "SkipForwardToTime")]
-    public static class Patch_TimeManager_SkipForwardToTime
-    {
-        [HarmonyPrefix]
-        public static bool Prefix(TimeManager __instance)
+        /// <summary>
+        /// Whether THIS night went silent. Latched by BeginNight from Core.SilentSleepActive and
+        /// never re-read mid-night: every patch below must answer the same question the push did.
+        /// False whenever no night is open, which is what lets the per-push check bail cheaply.
+        /// </summary>
+        internal static bool SilentSleepEngaged { get; private set; }
+
+        // Set and consumed within one night. Each one exists so a patch undoes ONLY what another
+        // patch did, never something the game or another mod did.
+        internal static bool SleepingStatePushSkipped;
+        internal static bool SleepMessageOpenSkipped;
+        internal static bool CameraTakenBySleep;
+        internal static bool SleepEndReached;
+
+        private static int _startDay = -1;
+        private static int _startTime = -1;
+        private static int _wakeDay = -1;
+
+        private static int _heldMinutes;
+        private static int _heldAt = -1;
+        private static bool _valveDone;
+
+        internal static bool IsSleepInProgress
         {
-            if (__instance == null) return true;
-
-            // Two reasons to skip the fast-forward:
-            // 1. The one-shot flag set by deferred SleepStart — we explicitly know we're entering
-            //    sleep past 07:00 and don't want to rewind.
-            // 2. Belt-and-suspenders: time is already at/past 07:00 regardless of how we got here.
-            bool skipFlag = Core.SkipWakeFastForwardOnce;
-            bool pastWake = __instance.CurrentTime >= 700;
-
-            if (skipFlag || pastWake)
+            get
             {
-                Core.SkipWakeFastForwardOnce = false; // consume the one-shot guard
-                TNSLog.Debug($"Skipping SkipForwardToTime (skipFlag={skipFlag}, pastWake={pastWake}, t={__instance.CurrentTime:D4}).");
-                return false;
+                try
+                {
+                    var sc = SleepController.Instance;
+                    return sc != null && sc.IsSleepInProgress;
+                }
+                catch { return false; }
+            }
+        }
+
+        internal static bool IsInStartingPhase
+        {
+            get
+            {
+                try
+                {
+                    var sc = SleepController.Instance;
+                    return sc != null && sc.CurrentPhase == SleepController.EPhase.Starting;
+                }
+                catch { return false; }
+            }
+        }
+
+        /// <summary>
+        /// Compared as UnityEngine.Object on purpose: on IL2CPP every read of SleepingState hands
+        /// back a fresh wrapper object, so reference equality would never match. Unity's operator
+        /// compares the native object underneath, on both arms.
+        /// </summary>
+        internal static bool IsSleepingState(MonoState state)
+        {
+            try
+            {
+                var sc = SleepController.Instance;
+                return sc != null && state != null &&
+                       (UnityEngine.Object)sc.SleepingState == (UnityEngine.Object)state;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Opens a night. Called from the RpcLogic___StartSleep prefix — the first thing every
+        /// machine does for the night, BEFORE the SleepingState push and the fade it might suppress.
+        /// </summary>
+        internal static void BeginNight(bool allowSilent)
+        {
+            NightOpen = true;
+            SilentSleepEngaged = allowSilent && Core.SilentSleepActive;
+
+            SleepingStatePushSkipped = false;
+            SleepMessageOpenSkipped = false;
+            CameraTakenBySleep = false;
+            SleepEndReached = false;
+            _heldMinutes = 0;
+            _heldAt = -1;
+            _valveDone = false;
+
+            var tm = TimeManager.Instance;
+            _startDay = tm != null ? tm.ElapsedDays : -1;
+            _startTime = tm != null ? tm.CurrentTime : -1;
+            // Bed sleeps can only start 18:00-04:00 (Bed.CanSleep) and the mod's own rollover starts
+            // at 06:59, so noon cleanly separates "wakes tomorrow" from "wakes this morning". Every
+            // machine computes this from its own clock at the same RPC, so host and clients agree.
+            _wakeDay = _startDay < 0 ? -1 : (_startTime >= 1200 ? _startDay + 1 : _startDay);
+
+            Patch_Tick_XPMenu.SuppressDuringSleep(true);
+            Patch_Tick_XPMenu.MarkHandledForToday();
+            DailySummaryStore.BeginNight();
+
+            TNSLog.Debug($"Night starting: t={_startTime:D4}, elapsed={_startDay}, wakes on day {_wakeDay} at {WakeTime:D4}, " +
+                         $"silent={SilentSleepEngaged}, IsHost={Core.IsHost}.");
+        }
+
+        /// <summary>
+        /// The watcher's fallback for a night it sees start without BeginNight having run. Never
+        /// silent: by the time a frame has passed, the game has already pushed SleepingState and
+        /// faded to black, and half-suppressing a night that is already on screen is worse than
+        /// leaving it alone.
+        /// </summary>
+        internal static void EnsureNightStarted()
+        {
+            if (NightOpen) return;
+            TNSLog.Debug("A night started without the StartSleep prefix having run — opening it late, not silent.");
+            BeginNight(allowSilent: false);
+        }
+
+        internal static void EndNight(string source)
+        {
+            if (!NightOpen) return;
+            NightOpen = false;
+
+            TNSLog.Debug($"Night over ({source}): silent={SilentSleepEngaged}, clock held {_heldMinutes} min, " +
+                         $"cutscene={CameraTakenBySleep}, sleepEnd={SleepEndReached}.");
+
+            // The one log line that can tell a broken capture hook apart from a normal night. A
+            // night cut short by quitting to the menu, or the tutorial's, is not evidence of either.
+            if (!SleepEndReached && SleepController.Instance != null && !GameManager.IS_TUTORIAL)
+                TNSLog.Warning("A night ended without DailySummary.SleepEnd being seen — the capture hook did not fire, " +
+                               "so the summary app is out of date. Please report this with your MelonLoader log.");
+
+            SilentSleepEngaged = false;
+            SleepingStatePushSkipped = false;
+            SleepMessageOpenSkipped = false;
+            CameraTakenBySleep = false;
+            SleepEndReached = false;
+            _wakeDay = -1;
+
+            Patch_Tick_XPMenu.SuppressDuringSleep(false);
+            Patch_Tick_XPMenu.MarkHandledForToday();
+            DailySummaryStore.EndNight();
+        }
+
+        /// <summary>
+        /// THE WAKE HOLD, and the reason it exists is a phantom day.
+        ///
+        /// The night ends with the host calling SkipToTimeAndSync(700), and TimeManager treats any
+        /// target EARLIER than the current time as "tomorrow": OnTimeSkip_Client increments
+        /// ElapsedDays and fires onDayPass whenever newTime is less than oldTime. Vanilla can never
+        /// get there — its clock freezes at 04:00 — so its sleeps always reach the skip before 07:00.
+        /// This mod keeps the clock running all night, and a night takes real seconds (0.5s per
+        /// queued event, plus however long a popup stays open), which at a high DaySpeedMultiplier
+        /// is hours of game time. Any night still running at 07:01 would skip "back" to 07:00 and
+        /// add a whole day. The mod's own 06:59 rollover would hit it every single morning.
+        ///
+        /// So while a night is running, the clock may reach the wake time but not pass it — the
+        /// same guarantee vanilla's 04:00 freeze gives for free. The skip then lands on 07:00
+        /// itself, which OnTimeSkip_Client treats as a no-op.
+        ///
+        /// WHY HERE AND NOT ON SkipToTimeAndSync: whether the coroutine's call to it is a real call
+        /// on IL2CPP cannot be proven — Il2CppInterop's xref scan of that coroutine stops at its
+        /// first `ret`, before the call (b39). RpcLogic___PassMinute_Client, by contrast, is a
+        /// PROVEN direct call from both TimeLoop (host) and the RPC reader (clients) in the 0.4.7
+        /// xref cache, and it is the patch this mod has run on both arms since the start.
+        /// </summary>
+        internal static bool ShouldHoldClock(TimeManager tm, int oldTime)
+        {
+            if (_wakeDay < 0 || GameManager.IS_TUTORIAL) return false;
+            if (!IsSleepInProgress) return false;
+            int day = tm.ElapsedDays;
+            return day > _wakeDay || (day == _wakeDay && oldTime >= WakeTime);
+        }
+
+        /// <summary>
+        /// Called for every minute the hold swallows. Counts them, and fires the
+        /// ForceDailySummaryWhileInUITime release valve once they reach the time it names (+30,
+        /// as it always has) — which the real clock can no longer reach during a night.
+        /// </summary>
+        internal static void OnClockHeld(int oldTime)
+        {
+            if (_heldMinutes == 0)
+            {
+                _heldAt = oldTime;
+                TNSLog.Debug($"Wake hold: the night is still running at {oldTime:D4}; holding the clock until the game's wake skip.");
+            }
+            _heldMinutes++;
+
+            if (_valveDone) return;
+
+            int valveTime = TimeManager.AddMinutesTo24HourTime(Core.DailySummaryCutoffHHMM, 30);
+            int minutesToValve = TimeManager.GetMinSumFrom24HourTime(valveTime) - TimeManager.GetMinSumFrom24HourTime(_heldAt);
+            if (minutesToValve <= 0)
+            {
+                // The configured time is at or before the wake time, so it has already gone by.
+                // Up to 0.4.6 that meant the valve had fired before the popup ever opened; same now.
+                _valveDone = true;
+                return;
             }
 
-            TNSLog.Debug($"SkipForwardToTime: running original (t={__instance.CurrentTime:D4}).");
-            return true;
+            if (_heldMinutes >= minutesToValve)
+            {
+                _valveDone = true;
+                TNSLog.Debug($"Release valve: {Core.FormatHHMM(valveTime)} reached on the held clock; closing post-sleep screens.");
+                MelonCoroutines.Start(Patch_Tick_XPMenu.ClosePostSleepCanvases());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Opens the night. A prefix on the RPC LOGIC rather than on StartSleep: StartSleep is
+    /// [ObserversRpc(RunLocally = true)], so the host runs RpcLogic directly and every client runs
+    /// it from the RPC reader. This is the one method every machine executes once per night, and
+    /// it is the first thing the night does — the SleepingState push and the fade are its next lines.
+    ///
+    /// The suffix is FishNet's hash of the RPC's PARAMETER LIST (see CLAUDE.md, Hard rules), and
+    /// 2166136261 is 0x811C9DC5, the FNV-1a offset basis, i.e. the hash of an empty list. Every
+    /// parameterless RPC in the game carries it; typeof(SleepController) is what pins this one.
+    /// </summary>
+    [HarmonyPatch(typeof(SleepController), "RpcLogic___StartSleep_2166136261")]
+    public static class Patch_SleepController_StartSleep
+    {
+        static Patch_SleepController_StartSleep() => PatchLogger.LogPatchLoad(nameof(Patch_SleepController_StartSleep));
+
+        [HarmonyPrefix]
+        public static void Prefix(SleepController __instance)
+        {
+            if (Core.cfgMultiplierOnly?.Value == true) return;
+            // Vanilla ignores a StartSleep while one is running ("Sleep sequence already in
+            // progress"). Opening a second night over the first would reset its latches mid-flight.
+            if (__instance == null || __instance.IsSleepInProgress) return;
+            SleepFlow.BeginNight(allowSilent: true);
+        }
+    }
+
+    /// <summary>
+    /// Silent sleep: keep SleepingState off the in-game state stack.
+    ///
+    /// SleepingState is what turns the night into a screen takeover in 0.4.7. Pushing it
+    /// deactivates whatever the player was doing — walking, a menu, a vehicle — and applies the
+    /// sleep state's properties: cursor, HUD, movement, look. Not pushing it means none of that
+    /// happens and the player simply keeps playing.
+    ///
+    /// Patched on MonoState because that is where PushToDefaultParent lives: SleepingState is a
+    /// MonoStateMachine, but the method is MonoState's and is not virtual. It runs for EVERY state
+    /// push in the game, so the cheapest test goes first.
+    /// </summary>
+    [HarmonyPatch(typeof(MonoState), nameof(MonoState.PushToDefaultParent))]
+    public static class Patch_MonoState_PushToDefaultParent
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(MonoState __instance)
+        {
+            if (!SleepFlow.SilentSleepEngaged) return true;
+            if (!SleepFlow.IsSleepingState(__instance)) return true;
+            SleepFlow.SleepingStatePushSkipped = true;
+            TNSLog.Debug("Silent sleep: SleepingState push suppressed — no screen takeover.");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The matching pop at the end of the night. PopFromDefaultParent logs an ERROR when the state
+    /// is not on top, so the pop of a state we never pushed must be swallowed too — and only that
+    /// one: the flag is set by the push suppressed above and consumed here.
+    /// </summary>
+    [HarmonyPatch(typeof(MonoState), nameof(MonoState.PopFromDefaultParent))]
+    public static class Patch_MonoState_PopFromDefaultParent
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(MonoState __instance)
+        {
+            if (!SleepFlow.SleepingStatePushSkipped) return true;
+            if (!SleepFlow.IsSleepingState(__instance)) return true;
+            SleepFlow.SleepingStatePushSkipped = false;
+            TNSLog.Debug("Silent sleep: the matching SleepingState pop suppressed.");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Silent sleep: no fade to black as the night starts.
+    ///
+    /// Only fades issued while the night is STARTING, and only ones nobody is waiting on. The
+    /// overlay is used again later in a silent night on purpose — the special-customer cutscene
+    /// fades through it, and vanilla's own Close() at the end of the night lifts whatever is left —
+    /// so neither of those may be touched.
+    /// </summary>
+    [HarmonyPatch(typeof(BlackOverlay), nameof(BlackOverlay.Open))]
+    public static class Patch_BlackOverlay_Open
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(OverlayCallback onComplete)
+        {
+            if (!SleepFlow.SilentSleepEngaged) return true;
+            if (onComplete != null) return true; // never swallow a caller's callback
+            if (!SleepFlow.IsInStartingPhase) return true;
+            TNSLog.Debug("Silent sleep: fade to black suppressed.");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Silent sleep: no "Waiting for host..." text floating over a client's game while it waits on
+    /// the host. Nothing else reaches this during a silent night — the one other caller is
+    /// SleepMessage, which is stopped at its own StartEvent below.
+    ///
+    /// BEST EFFORT ON IL2CPP, and harmless if it misses: b39's xref-cache decode found Close's body
+    /// inlined into SleepMessage's own coroutine, so the same may be true at SleepController's
+    /// call sites and this may never fire. The
+    /// worst case is a few seconds of text, never a stuck night — Close is only skipped when Open
+    /// was.
+    /// </summary>
+    [HarmonyPatch(typeof(SleepMessageInterface), nameof(SleepMessageInterface.Open))]
+    public static class Patch_SleepMessageInterface_Open
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(string message)
+        {
+            if (!SleepFlow.SilentSleepEngaged || !SleepFlow.IsSleepInProgress) return true;
+            SleepFlow.SleepMessageOpenSkipped = true;
+            TNSLog.Debug($"Silent sleep: sleep-screen text suppressed (\"{message}\").");
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(SleepMessageInterface), nameof(SleepMessageInterface.Close))]
+    public static class Patch_SleepMessageInterface_Close
+    {
+        [HarmonyPrefix]
+        public static bool Prefix()
+        {
+            if (!SleepFlow.SleepMessageOpenSkipped) return true;
+            SleepFlow.SleepMessageOpenSkipped = false;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The overnight story text, which 0.4.7 turned into a sleep event of its own. Today the game
+    /// queues exactly one — a special-customer group's arrival message, as a post-sleep event — but
+    /// any future one lands here too.
+    ///
+    /// Recorded for the app EVERY night, silent or not, so the app keeps the record either way.
+    /// Only a silent night stops it drawing: it is designed to sit on the black sleep screen, and a
+    /// silent night has none.
+    /// </summary>
+    [HarmonyPatch(typeof(SleepMessage), nameof(SleepMessage.StartEvent))]
+    public static class Patch_SleepMessage_StartEvent
+    {
+        static Patch_SleepMessage_StartEvent() => PatchLogger.LogPatchLoad(nameof(Patch_SleepMessage_StartEvent));
+
+        [HarmonyPrefix]
+        public static bool Prefix(SleepMessage __instance)
+        {
+            if (Core.cfgMultiplierOnly?.Value == true) return true;
+            DailySummaryStore.NoteSleepMessage(__instance);
+            if (!(SleepFlow.NightOpen && SleepFlow.SilentSleepEngaged)) return true;
+            TNSLog.Debug("Silent sleep: overnight message kept for the summary app instead of the sleep screen.");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The special-customer arrival cutscene, a post-sleep event new in 0.4.7. ALLOWED TO PLAY
+    /// even on a silent night, deliberately: Cutscene.Play and End fire prefab-wired onPlay/onEnd
+    /// UnityEvents that no decompile can show (the same reason b26 invoked onSleepEndFade rather
+    /// than skipping it), and the cutscene manages its own state and camera.
+    ///
+    /// What silent sleep has to put back is the black screen vanilla would have had up already:
+    /// StartEvent moves the camera to the cutscene the instant it runs and only fades in from black
+    /// a beat later, so without this the player watches the camera jump. And the night's final
+    /// camera reset must be allowed through afterwards — it is what puts the view back where it was
+    /// before the cutscene — which is what CameraTakenBySleep tells the patch below.
+    /// </summary>
+    [HarmonyPatch(typeof(SpecialCustomerCutscene), nameof(SpecialCustomerCutscene.StartEvent))]
+    public static class Patch_SpecialCustomerCutscene_StartEvent
+    {
+        static Patch_SpecialCustomerCutscene_StartEvent() => PatchLogger.LogPatchLoad(nameof(Patch_SpecialCustomerCutscene_StartEvent));
+
+        [HarmonyPrefix]
+        public static void Prefix()
+        {
+            if (!(SleepFlow.NightOpen && SleepFlow.SilentSleepEngaged)) return;
+            SleepFlow.CameraTakenBySleep = true;
+            try
+            {
+                var overlay = Singleton<BlackOverlay>.Instance;
+                if (overlay != null) overlay.Open(0f, null);
+            }
+            catch (Exception ex)
+            {
+                TNSLog.Warning($"Silent sleep: could not black out before the special-customer cutscene: {ex.Message}");
+            }
+            TNSLog.Debug("Silent sleep: special-customer cutscene playing; cut to black first, as the sleep screen would have.");
+        }
+    }
+
+    /// <summary>
+    /// Silent sleep: no camera reset at the end of the night.
+    ///
+    /// Vanilla ends every night with StopTransformOverride(0f, false), which does not check that
+    /// anything is overriding the camera: it unconditionally re-parents it to the player and snaps
+    /// its rotation to cameraLocalRot_PriorOverride — a value left over from whatever last
+    /// overrode the camera. Behind the sleep screen that is invisible. On a silent night the player
+    /// is looking around, maybe at a station or in a vehicle, and it yanks the view.
+    ///
+    /// Identified by its exact arguments, (0f, false, true): in the whole 0.4.7 decompile that call
+    /// appears once, in SleepController — the other two callers that can produce it are the dev
+    /// bird's-eye camera and free-cam. Narrowed further to the window between OnSleepEnd and the
+    /// end of the night. Let through when this night's cutscene took the camera, because then the
+    /// reset is what puts the view back.
+    /// </summary>
+    [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.StopTransformOverride))]
+    public static class Patch_PlayerCamera_StopTransformOverride
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(float lerpTime, bool reenableCameraLook, bool returnToOriginalRotation)
+        {
+            if (!SleepFlow.SilentSleepEngaged || !SleepFlow.SleepEndReached || SleepFlow.CameraTakenBySleep) return true;
+            if (lerpTime != 0f || reenableCameraLook || !returnToOriginalRotation) return true;
+            if (!SleepFlow.IsSleepInProgress) return true;
+            TNSLog.Debug("Silent sleep: end-of-night camera reset suppressed.");
+            return false;
         }
     }
 
@@ -1730,7 +1670,6 @@ namespace Time_Never_Stops
         private static readonly Action<TimeManager, int>   _setElapsedDays;
         private static readonly Action<TimeManager, int>   _setDailyMinSum;
         private static readonly FieldInfo                  _secondsOnCurrentMinute;
-        private static readonly Action<TimeManager, bool>  _setSleepInProgress;
         // TimeSpeedMultiplier has private set + server-only guard in SetTimeSpeedMultiplier(),
         // so we write the backing field directly for client-side multiplier sync.
         private static readonly FieldInfo                  _timeSpeedMultiplierField;
@@ -1741,7 +1680,6 @@ namespace Time_Never_Stops
             _setElapsedDays          = BuildSetter<int>("ElapsedDays");
             _setDailyMinSum          = BuildSetter<int>("DailyMinSum");
             _secondsOnCurrentMinute  = AccessTools.Field(typeof(TimeManager), "_secondsOnCurrentMinute");
-            _setSleepInProgress      = BuildSetter<bool>("IsSleepInProgress");
             _timeSpeedMultiplierField = AccessTools.Field(typeof(TimeManager), "<TimeSpeedMultiplier>k__BackingField");
         }
 
@@ -1756,7 +1694,6 @@ namespace Time_Never_Stops
         public static void SetElapsedDays(TimeManager tm, int v)                => _setElapsedDays(tm, v);
         public static void SetDailyMinSum(TimeManager tm, int v)                => _setDailyMinSum(tm, v);
         public static void SetTimeOnCurrentMinute(TimeManager tm, float v)      => _secondsOnCurrentMinute?.SetValue(tm, v);
-        public static void SetSleepInProgress(TimeManager tm, bool v)           => _setSleepInProgress?.Invoke(tm, v);
         public static void SetTimeSpeedMultiplierDirect(TimeManager tm, float v) => _timeSpeedMultiplierField?.SetValue(tm, Mathf.Max(v, 0f));
     }
 #else
@@ -1765,7 +1702,6 @@ namespace Time_Never_Stops
         private static readonly MethodInfo _setCurrentTime          = AccessTools.PropertySetter(typeof(TimeManager), "CurrentTime");
         private static readonly MethodInfo _setElapsedDays          = AccessTools.PropertySetter(typeof(TimeManager), "ElapsedDays");
         private static readonly MethodInfo _setDailyMinSum          = AccessTools.PropertySetter(typeof(TimeManager), "DailyMinSum");
-        private static readonly MethodInfo _setSleepInProgress      = AccessTools.PropertySetter(typeof(TimeManager), "IsSleepInProgress");
 
         // _secondsOnCurrentMinute and the TimeSpeedMultiplier backing field are NOT reached by
         // reflection here, and that was the bug rather than a limitation.
@@ -1779,7 +1715,7 @@ namespace Time_Never_Stops
         // Two naming rules, confirmed 2026-08-23 against the decompile in References\:
         //   ordinary fields keep their name        -> _secondsOnCurrentMinute
         //   auto-property backing fields renamed   -> <Name>k__BackingField becomes _Name_k__BackingField
-        // See CLAUDE.md, "TMAccess / SCAccess". Do NOT reintroduce a FindField lookup for these.
+        // See CLAUDE.md, "TMAccess — the reflection layer". Do NOT reintroduce a FindField lookup for these.
 
         static TMAccess()
         {
@@ -1822,7 +1758,6 @@ namespace Time_Never_Stops
         public static void SetCurrentTime(TimeManager tm, int v)                 => _setCurrentTime?.Invoke(tm, new object[] { v });
         public static void SetElapsedDays(TimeManager tm, int v)                 => _setElapsedDays?.Invoke(tm, new object[] { v });
         public static void SetDailyMinSum(TimeManager tm, int v)                 => _setDailyMinSum?.Invoke(tm, new object[] { v });
-        public static void SetSleepInProgress(TimeManager tm, bool v)            => _setSleepInProgress?.Invoke(tm, new object[] { v });
 
         // Generated field-properties — see the note above. These are real writes on IL2CPP now,
         // not the no-ops they were before 2026-08-23.
@@ -1830,59 +1765,4 @@ namespace Time_Never_Stops
         public static void SetTimeSpeedMultiplierDirect(TimeManager tm, float v) => tm._TimeSpeedMultiplier_k__BackingField = Mathf.Max(v, 0f);
     }
 #endif
-
-    internal static class SCAccess
-    {
-        private static readonly MethodInfo _lerpBlackOverlay =
-            AccessTools.Method(typeof(SleepCanvas), "LerpBlackOverlay", new[] { typeof(float), typeof(float) });
-
-        public static void LerpBlackOverlay(SleepCanvas inst, float transparency, float lerpTime)
-        {
-            if (_lerpBlackOverlay != null)
-            {
-                try
-                {
-                    _lerpBlackOverlay.Invoke(inst, new object[] { transparency, lerpTime });
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    TNSLog.Warning($"Invoke SleepCanvas.LerpBlackOverlay failed: {ex.Message}");
-                }
-            }
-        }
-    }
-
-    // Debug helpers to verify sleep flow.
-    [HarmonyPatch(typeof(TimeManager))]
-    public static class Debug_TimeManager
-    {
-        [HarmonyPostfix, HarmonyPatch("StartSleep")]
-        static void StartSleep_Postfix(TimeManager __instance)
-        {
-            if (Core.cfgMultiplierOnly?.Value == true) return;
-            TNSLog.Debug("StartSleep (RPC) observed -> suppressing tick actions.");
-            Patch_Tick_XPMenu.SuppressDuringSleep(true);
-        }
-
-        // When host marks done, everyone gets this ObserversRpc; mirror cleanup when done == true.
-        [HarmonyPostfix, HarmonyPatch("SetHostSleepDone")]
-        static void SetHostSleepDone_Postfix(TimeManager __instance, bool done)
-        {
-            if (Core.cfgMultiplierOnly?.Value == true) return;
-            TNSLog.Debug($"SetHostSleepDone (RPC) observed: done={done}");
-            if (!done) return;
-
-            Patch_SleepCanvas_SleepStart.StopRoutine();
-            Patch_Tick_XPMenu.SuppressDuringSleep(false);
-            Patch_Tick_XPMenu.TryRunSleepEndCleanup("SetHostSleepDone_RPC");
-            Core.SkipWakeFastForwardOnce = false;
-
-            if (__instance.IsSleepInProgress)
-            {
-                TMAccess.SetSleepInProgress(__instance, false);
-                TNSLog.Warning("Host done -> forced SleepInProgress=false (engine hadn't cleared yet).");
-            }
-        }
-    }
 }

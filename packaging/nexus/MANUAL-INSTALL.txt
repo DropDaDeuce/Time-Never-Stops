@@ -14,12 +14,12 @@ Nexus cannot fetch dependencies for you. Versions below are what this release is
 and tested against; newer is fine.
 
   MelonLoader        0.7.3+   REQUIRED. Not on Nexus - see step 1.
-  SteamNetworkLib    1.5.0+   Required for MULTIPLAYER only. Must match your build
+  SteamNetworkLib    1.6.0+   Required for MULTIPLAYER only. Must match your build
                               (Mono or IL2CPP) - see step 1b.
-  S1API (Forked)     3.2.0+   Needed for the Daily Summary phone app. One download
+  S1API (Forked)     3.2.1+   Needed for the Daily Summary phone app. One download
                               covers both builds - see step 1c.
 
-  Schedule I game version 0.4.6f13.
+  Schedule I game version 0.4.7f12.
 
 
 STEP 1 - MELONLOADER 0.7.3+ (required, everyone, every time)
@@ -30,7 +30,7 @@ Install it against the same copy of Schedule I you are modding, then run the gam
 creates its folders. You should end up with a "Mods" folder next to Schedule I.exe.
 
 
-STEP 1b - STEAMNETWORKLIB 1.5.0+ (required for multiplayer)
+STEP 1b - STEAMNETWORKLIB 1.6.0+ (required for multiplayer)
 -----------------------------------------------------------
   https://www.nexusmods.com/schedule1/mods/1396
 
@@ -42,7 +42,7 @@ time syncing between players, and nothing on screen tells you that is why. The c
 drift apart.
 
 
-STEP 1c - S1API (FORKED) 3.2.0+ (for the Daily Summary phone app)
+STEP 1c - S1API (FORKED) 3.2.1+ (for the Daily Summary phone app)
 -----------------------------------------------------------------
   https://www.nexusmods.com/schedule1/mods/1194
 
@@ -111,8 +111,10 @@ Run the game once. The config file is created at:
   TimeMultiplierOnlyMode         false  true = ONLY the speed multiplier, nothing else.
                                         Use this if another time or sleep mod fights with it.
   EnableDebugLogging             false  Extra logging. Turn this on before reporting a bug.
-  ForceDailySummaryWhileInUITime 800    HHmm. Post-sleep menus still open at this time get
-                                        closed so the day can move on.
+  ForceDailySummaryWhileInUITime 800    HHmm. Post-sleep menus still open by this time get
+                                        closed so the day can move on. The clock waits at
+                                        07:00 while the sleep screen is up, so this counts
+                                        on that paused clock (default: after 90 minutes).
 
 You can edit that file while the game is running. Changes apply within about a second.
 

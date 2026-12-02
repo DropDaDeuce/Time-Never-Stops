@@ -23,10 +23,10 @@ Getting it wrong is harmless. The mod just will not load, and MelonLoader says s
 [b]Nexus cannot install dependencies for you, so here they are in one place.[/b] Versions are what this release is built and tested against; newer is fine.
 
 [list]
-[*][b]Schedule I 0.4.6f13[/b] - the game version this release is built and tested against.
+[*][b]Schedule I 0.4.7f12[/b] - the game version this release is built and tested against.
 [*][b]MelonLoader 0.7.3+[/b] - required, and [b]not on Nexus[/b]. Step 1.
-[*][b]SteamNetworkLib 1.5.0+[/b] - required for multiplayer only. [b]Must match your build (Mono or IL2CPP).[/b] Step 2.
-[*][b]S1API (Forked) 3.2.0+[/b] - needed for the Daily Summary phone app. One download covers both builds. Step 3.
+[*][b]SteamNetworkLib 1.6.0+[/b] - required for multiplayer only. [b]Must match your build (Mono or IL2CPP).[/b] Step 2.
+[*][b]S1API (Forked) 3.2.1+[/b] - needed for the Daily Summary phone app. One download covers both builds. Step 3.
 [/list]
 
 [size=4][b]Step 1 - MelonLoader 0.7.3 or newer (required, and it is not on Nexus)[/b][/size]
@@ -35,7 +35,7 @@ This mod runs on [b]MelonLoader[/b], which no mod manager here will fetch for yo
 
 Without MelonLoader the game starts perfectly normally and nothing anywhere tells you the mod is missing - so it is worth checking.
 
-[size=4][b]Step 2 - SteamNetworkLib 1.5.0 or newer (required for multiplayer)[/b][/size]
+[size=4][b]Step 2 - SteamNetworkLib 1.6.0 or newer (required for multiplayer)[/b][/size]
 
 [b]SteamNetworkLib[/b] by ifBars is what carries the time sync between players. Get it here on Nexus:
 
@@ -47,7 +47,7 @@ Without MelonLoader the game starts perfectly normally and nothing anywhere tell
 
 Skipping it is not fatal: the mod still loads and single-player is completely unaffected. What you lose is time syncing between players, and [b]nothing on screen will tell you that is why[/b] - the clocks just drift apart.
 
-[size=4][b]Step 3 - S1API (Forked) 3.2.0 or newer (for the Daily Summary phone app)[/b][/size]
+[size=4][b]Step 3 - S1API (Forked) 3.2.1 or newer (for the Daily Summary phone app)[/b][/size]
 
 [b]S1API[/b] - originally by KaBooMa, now forked and maintained by ifBars - is what lets the mod add a Summary app to your in-game phone. Get it here on Nexus:
 
@@ -77,7 +77,7 @@ Full instructions are also in [b]READ ME FIRST - Manual Install.txt[/b] inside t
 [*][b]Live config reload.[/b] Edit the config while the game is running; the change lands within about a second. No restart, no alt-tab dance.
 [*][b]Daily summary on your phone.[/b] New, and on by default. Yesterday's numbers live in a Summary app instead of a popup that lands on top of whatever you were doing - open it when it suits you. It also [b]scrolls[/b], so a busy day no longer has items quietly cut off the bottom the way the vanilla popup does. Needs S1API (step 3); without it the mod falls back to the popup on its own.
 [*][b]Silent sleep.[/b] New, and on by default. The nightly changeover no longer takes your screen - no fade to black, no HUD drop, no cursor, no waiting. Everything the game does overnight still happens: employees become unpaid for the new day, you wake at full health, wanted levels clear, NPCs revive, machines tick over, and the game saves.
-[*][b]Rank-ups and region unlocks are content, not interruptions.[/b] The vanilla full-screen rank-up and region-unlocked screens used to seize the game at 07:00. They are lines in the Summary app now - including which rank you reached and what it unlocked.
+[*][b]Rank-ups, region unlocks and special customer notices are content, not interruptions.[/b] The vanilla full-screen rank-up, region-unlocked and incoming-special-customer screens would seize the game at 07:00. They are lines in the Summary app now - including which rank you reached and what it unlocked.
 [*][b]Daily summary while awake.[/b] Get the 07:00 summary popup without going to bed, if you would rather have the popup than the app. Ignored while the phone app is running.
 [*][b]Sleep prompt hidden.[/b] The on-screen prompt goes away, because you no longer need it.
 [*][b]Multiplayer time sync.[/b] The host's clock and day speed are shared with everyone in the lobby over Steam. A client's own multiplier is restored when they leave.
@@ -98,7 +98,7 @@ The config file is created on first run at:
 [*][b]EnableSilentSleep[/b] - default [b]true[/b]. Run the nightly changeover with no screen takeover at all - no fade to black, no HUD drop, no cursor, no waiting. Everything the game normally does overnight still happens, the daily save included. Only applies when the summary is not being shown as a popup; otherwise you get the normal sleep screen, because the popup needs it.
 [*][b]EnableLocalMultiplayer[/b] - default [b]false[/b]. [b]Mono build only.[/b] Lets a second copy of the game on the SAME PC join your session, with no second Steam account: load a normal save in one, press F6 in the other. Same machine only, not LAN. No Steam lobby means the time sync does not run, so set DaySpeedMultiplier the same in both. Does nothing on the IL2CPP build.
 [*][b]TimeMultiplierOnlyMode[/b] - default [b]false[/b]. True means only the speed multiplier is active.
-[*][b]ForceDailySummaryWhileInUITime[/b] - default [b]800[/b]. An HHmm time. Post-sleep menus still hanging around at this point get closed so the day can move on.
+[*][b]ForceDailySummaryWhileInUITime[/b] - default [b]800[/b]. An HHmm time. Post-sleep menus still hanging around by this time get closed so the day can move on. The clock waits at 07:00 while the sleep screen is up, so this is measured on that paused clock: the default closes them after 90 in-game minutes of waiting.
 [*][b]EnableDebugLogging[/b] - default [b]false[/b]. Extra logging. Turn it on before reporting a bug.
 [/list]
 

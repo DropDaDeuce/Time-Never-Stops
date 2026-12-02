@@ -19,6 +19,20 @@
 | `README.md` (repo root) | **Player-facing.** Features, config keys, install instructions, the Mono-vs-IL2CPP explainer. Marketing + user manual, not architecture, and it is allowed to lag the code. |
 | `Docs\Fast_Forwarding_A_Save.md` | **Test-setup reference.** How to get a save *further along* fast: enabling the game's own console (host-only, plus a settings toggle), the commands that actually move a save forward, and why `DaySpeedMultiplier=100` backfires (a full save every ~14 seconds). |
 
+## `.claude\` — the routing lanes (not docs, but they change how a session behaves)
+
+**`CLAUDE.md`'s *Model / Effort Routing* section is the rulebook; these are the files it names.** Ported from the sibling `ShippingHelper` repo on 2026-08-29 (b36). **Six routing lanes is the ceiling — if one misfires, tighten its `description` rather than adding a seventh.** None of `.claude\` has ever been committed (`ToDo.md` item 5).
+
+| File | Tier | What it is for |
+|---|---|---|
+| `.claude\skills\deep-work\SKILL.md` | `fable` @ `max` | The design or the cause is genuinely open, or the blast radius is wide. **Gated on docs as well as code** — a plan, an audit, or a doc-vs-source reconciliation is first-class deep work here. |
+| `.claude\agents\deep-debug.md` | `fable` @ `max` | A defect whose cause is unknown after a first look. Keeps blind alleys off the main thread. Give it the log, not just the symptom. |
+| `.claude\agents\Plan.md` | `fable` @ `high` | Architecture and sequencing before code. **Overrides the built-in `Plan`**, which otherwise inherits the session model. |
+| `.claude\agents\verify.md` | `fable` @ `high` | Hand it ONE falsifiable claim; it tries to REFUTE it. Earns its keep on this repo's signature failure — the silent no-op. |
+| `.claude\agents\Explore.md` | `haiku` @ `low` | Wide read-only searches, including sweeps of `References\`. **Overrides the built-in `Explore`.** Its findings are a low-tier read — confirm anything load-bearing. |
+| `.claude\skills\light-touch\SKILL.md` | `sonnet` @ `low` | Bookkeeping only: a Done entry, a ToDo tick, a board row, an archive rotation. |
+| `.claude\skills\changelog-writer\SKILL.md` | — | **A voice skill, not a routing lane.** Use it for any line going into `CHANGELOG.md`. Adopted from `LethalGargoyles` (b34). |
+
 ## History (nothing here is open work)
 
 | File | Covers |
@@ -31,7 +45,7 @@
 | File | Status |
 |---|---|
 | `Docs\Plans\README.md` | What belongs in this folder. |
-| `Docs\Plans\Daily_Summary_Phone_App.md` | **CLOSED** — the Daily Summary phone app, **implemented in b23**. Kept, not deleted: sections 1-4 document game behaviour that outlives the feature (the IL2CPP field→property rule, why `ClearStats` is the capture point, and that `DailySummary`'s `Add*` methods are ObserversRpc writers that tally host-only if patched). Its header lists what changed between design and code. |
+| `Docs\Plans\Daily_Summary_Phone_App.md` | **CLOSED** — the Daily Summary phone app, **implemented in b23**. Kept, not deleted: sections 1-4 document game behaviour that outlives the feature (the IL2CPP field→property rule, why the capture has to happen just before `ClearStats` (since b37 the hook is `DailySummary.SleepEnd`, whose body is `ClearStats()` — see `CLAUDE.md`), and that `DailySummary`'s `Add*` methods are ObserversRpc writers that tally host-only if patched). Its header lists what changed between design and code. |
 
 ## Not docs, but a session will need them
 

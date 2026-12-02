@@ -16,6 +16,8 @@ using LevelManager = Il2CppScheduleOne.Levelling.LevelManager;
 using FullRank = Il2CppScheduleOne.Levelling.FullRank;
 using EMapRegion = Il2CppScheduleOne.Map.EMapRegion;
 using Map = Il2CppScheduleOne.Map.Map;
+using SleepMessage = Il2CppScheduleOne.UI.SleepMessage.SleepMessage;
+using IncomingSpecialCustomerInfoPopup = Il2CppScheduleOne.SpecialCustomers.UI.IncomingSpecialCustomerInfoPopup;
 using Il2CppScheduleOne.DevUtilities;
 #else
 using UI = ScheduleOne.UI;
@@ -26,6 +28,9 @@ using LevelManager = ScheduleOne.Levelling.LevelManager;
 using FullRank = ScheduleOne.Levelling.FullRank;
 using EMapRegion = ScheduleOne.Map.EMapRegion;
 using Map = ScheduleOne.Map.Map;
+using SleepMessage = ScheduleOne.UI.SleepMessage.SleepMessage;
+using IncomingSpecialCustomerInfoPopup = ScheduleOne.SpecialCustomers.UI.IncomingSpecialCustomerInfoPopup;
+using SpecialCustomerData = ScheduleOne.SpecialCustomers.SpecialCustomerData;
 using ScheduleOne.DevUtilities;
 #endif
 
@@ -37,8 +42,8 @@ namespace Time_Never_Stops
     ///
     /// WHY THIS EXISTS: ScheduleOne.UI.DailySummary.SleepEnd() calls ClearStats(), which wipes
     /// itemsSoldByPlayer / moneyEarnedByPlayer / moneyEarnedByDealers / xpGained. Anything shown
-    /// later has to be copied out BEFORE that runs. Capture happens in a prefix on ClearStats —
-    /// see DailySummaryPatch in Core.cs.
+    /// later has to be copied out BEFORE that runs. Capture happens in a prefix on SleepEnd — see
+    /// DailySummaryPatch.SleepEndPrefix in Core.cs for why it is not on ClearStats any more.
     ///
     /// THIS FILE OWNS EVERY GAME-TYPE TOUCH FOR THE FEATURE. DailySummaryApp.cs deliberately
     /// references only S1API and UnityEngine, so it needs no #if and cannot break on one arm only.
@@ -84,18 +89,26 @@ namespace Time_Never_Stops
         internal static IReadOnlyList<string> RegionsUnlocked => _regions;
 
         /// <summary>
-        /// The story text vanilla would have shown on the sleep screen — "The loan sharks are
-        /// arriving tonight.", "In the middle of the night, the door is kicked in...".
+        /// The night's story text — what vanilla puts on the sleep screen or in a popup that waits
+        /// for a click. As of 0.4.7 that is a special-customer group's arrival message (a
+        /// SleepMessage post-sleep event) and the "incoming special customers" notice.
         ///
-        /// SILENT SLEEP IS WHY THIS EXISTS. The message is written by quests into
-        /// SleepCanvas.QueuedSleepMessage and displayed by SleepCanvas's own coroutine. With that
-        /// coroutine bypassed the text has no other route to the player, and losing it means the
-        /// Deep End kidnap and the loan-shark countdown happen with no explanation at all.
-        /// Pending/live pair, same shape as the regions above, because the silent-sleep routine
-        /// reads it BEFORE the ClearStats capture that folds it in.
+        /// SILENT SLEEP IS WHY THIS EXISTS. Neither has any other route to the player once the sleep
+        /// screen and the popups are gone, and losing them means a group turns up with no
+        /// explanation at all.
+        ///
+        /// TWO LISTS, BECAUSE THE TEXT ARRIVES ON BOTH SIDES OF THE CAPTURE. The incoming notice is
+        /// a sleep event and runs BEFORE OnSleepEnd, so it waits in the pending list for the capture
+        /// to fold it in, like the regions above. The arrival message is a POST-sleep event and runs
+        /// AFTER the capture, so it goes straight onto the summary that capture just produced — see
+        /// _capturedThisNight. Anything outside a night is pending for the next one.
         /// </summary>
-        private static string _pendingOvernightMessage;
-        internal static string OvernightMessage { get; private set; }
+        private static readonly List<string> _pendingStory = new List<string>();
+        private static readonly List<string> _story = new List<string>();
+        internal static IReadOnlyList<string> StoryLines => _story;
+
+        /// <summary>True from this night's capture until the night ends. See _pendingStory.</summary>
+        private static bool _capturedThisNight;
 
         /// <summary>
         /// Raised after a successful capture so the phone app can rebuild itself.
@@ -120,6 +133,12 @@ namespace Time_Never_Stops
             AccessTools.Field(typeof(UI.DailySummary), "moneyEarnedByPlayer");
         private static readonly FieldInfo _fiMoneyDealers =
             AccessTools.Field(typeof(UI.DailySummary), "moneyEarnedByDealers");
+        // The night's story text lives in private fields too. Same split as above: reflection here,
+        // generated properties on IL2CPP.
+        private static readonly FieldInfo _fiSleepMessageText =
+            AccessTools.Field(typeof(SleepMessage), "_message");
+        private static readonly FieldInfo _fiIncomingGroupData =
+            AccessTools.Field(typeof(IncomingSpecialCustomerInfoPopup), "_incomingGroupData");
 
         static DailySummaryStore()
         {
@@ -127,18 +146,27 @@ namespace Time_Never_Stops
                 TNSLog.Warning("DailySummaryStore: one or more DailySummary fields were not found — " +
                                "the phone app will show an incomplete summary. A game update likely renamed them; " +
                                "check References\\MONO\\Assembly-CSharp\\ScheduleOne\\UI\\DailySummary.cs.");
+            if (_fiSleepMessageText == null || _fiIncomingGroupData == null)
+                TNSLog.Warning("DailySummaryStore: the overnight-message fields were not found — the phone app will " +
+                               "not show special-customer messages. A game update likely renamed them; check " +
+                               "References\\MONO\\Assembly-CSharp\\ScheduleOne\\UI\\SleepMessage\\SleepMessage.cs and " +
+                               "SpecialCustomers\\UI\\IncomingSpecialCustomerInfoPopup.cs.");
         }
 #endif
 
         /// <summary>
-        /// Copies everything out of the live DailySummary. Call from a PREFIX on ClearStats — by
-        /// the time the postfix would run the values are already gone.
+        /// Copies everything out of the live DailySummary. Call from a PREFIX on SleepEnd — its body
+        /// is ClearStats(), so by the time a postfix would run the values are already gone.
         ///
         /// Deliberately captures the day label too: vanilla's Open() titles the popup with the
         /// CURRENT day, so reading it later would label yesterday's numbers with today's date.
         /// </summary>
         internal static void Capture(UI.DailySummary ds)
         {
+            // First, before anything can fail: from here on this night's story text belongs on THIS
+            // summary, even a failed one, rather than being held over for tomorrow's.
+            _capturedThisNight = true;
+
             try
             {
                 if (ds == null)
@@ -191,10 +219,11 @@ namespace Time_Never_Stops
                 _regions.AddRange(_pendingRegions);
                 _pendingRegions.Clear();
 
-                // Deliberately assigned even when null: a message belongs to ONE night, and
-                // leaving last night's text on today's summary would be worse than losing it.
-                OvernightMessage        = _pendingOvernightMessage;
-                _pendingOvernightMessage = null;
+                // Deliberately replaced even when nothing is pending: a message belongs to ONE night,
+                // and leaving last night's text on today's summary would be worse than losing it.
+                _story.Clear();
+                _story.AddRange(_pendingStory);
+                _pendingStory.Clear();
 
                 HasSummary   = true;
                 CaptureError = null;
@@ -238,7 +267,6 @@ namespace Time_Never_Stops
         {
             RankBefore = null;
             RankAfter = null;
-            OvernightMessage = null;
             _unlocks.Clear();
 
             try
@@ -314,16 +342,73 @@ namespace Time_Never_Stops
             }
         }
 
+        /// <summary>Called by SleepFlow when a night starts and when it ends. See _pendingStory.</summary>
+        internal static void BeginNight() => _capturedThisNight = false;
+        internal static void EndNight() => _capturedThisNight = false;
+
         /// <summary>
-        /// Records the sleep message the silent-sleep routine lifted off SleepCanvas, so the
-        /// following ClearStats capture can fold it into the summary. Called before the capture,
-        /// exactly like NoteRegionUnlocked.
+        /// Records the text of an overnight SleepMessage — today, a special-customer group's arrival.
+        /// Called from Patch_SleepMessage_StartEvent, silent night or not.
         /// </summary>
-        internal static void NoteOvernightMessage(string message)
+        internal static void NoteSleepMessage(SleepMessage message)
         {
-            if (string.IsNullOrEmpty(message)) return;
-            _pendingOvernightMessage = message;
-            TNSLog.Debug($"Overnight message recorded for the summary: {message}");
+            try
+            {
+                if (message == null) return;
+#if IL2CPP
+                string text = message._message;
+#else
+                string text = _fiSleepMessageText?.GetValue(message) as string;
+#endif
+                NoteStoryLine(text);
+            }
+            catch (Exception ex)
+            {
+                TNSLog.Debug($"NoteSleepMessage failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Records the "a special-customer group is coming" notice whose popup was suppressed. The
+        /// popup's title is GetIncomingMessage() on the group's data, so the same text goes here.
+        /// </summary>
+        internal static void NoteIncomingSpecialCustomers(IncomingSpecialCustomerInfoPopup popup)
+        {
+            try
+            {
+                if (popup == null) return;
+#if IL2CPP
+                var data = popup._incomingGroupData;
+#else
+                var data = _fiIncomingGroupData?.GetValue(popup) as SpecialCustomerData;
+#endif
+                if (data == null) return;
+                NoteStoryLine(data.GetIncomingMessage(true));
+            }
+            catch (Exception ex)
+            {
+                TNSLog.Debug($"NoteIncomingSpecialCustomers failed: {ex.Message}");
+            }
+        }
+
+        private static void NoteStoryLine(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+
+            if (_capturedThisNight)
+            {
+                // Post-sleep: this night's summary already exists, so the line joins it directly.
+                if (_story.Contains(text)) return;
+                _story.Add(text);
+                RaiseChanged();
+            }
+            else
+            {
+                if (_pendingStory.Contains(text)) return;
+                _pendingStory.Add(text);
+            }
+
+            TNSLog.Debug($"Overnight line recorded for the summary: {text}");
         }
 
         private static void Fail(string reason)
@@ -341,7 +426,8 @@ namespace Time_Never_Stops
             CaptureError = null;
             ClearData();
             _pendingRegions.Clear();
-            _pendingOvernightMessage = null;
+            _pendingStory.Clear();
+            _capturedThisNight = false;
             OnSummaryChanged = null; // the old app instance is gone with the scene
         }
 
@@ -351,6 +437,7 @@ namespace Time_Never_Stops
             _items.Clear();
             _regions.Clear();
             _unlocks.Clear();
+            _story.Clear();
             RankBefore = null;
             RankAfter = null;
             MoneyEarnedByPlayer = MoneyEarnedByDealers = 0f;

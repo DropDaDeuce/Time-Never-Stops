@@ -15,7 +15,7 @@ Ask on [Discord](https://discord.com/channels/1349221936470687764/14033035582328
 - **Daily Summary Phone App (new, on by default):** yesterday's summary lives on your phone, so it never interrupts you. Open it when you want it — and unlike the vanilla popup it scrolls, so a busy day no longer has items quietly cut off the bottom. Needs **S1API**; if that is missing the mod falls back to the popup automatically.
 - **Daily Summary While Awake:** `EnableDailySummaryAwake` shows the daily summary popup at 07:00 even if you didn’t sleep. Ignored while the phone app is running — the app replaces it.
 - **Silent Sleep (new, on by default):** the nightly changeover no longer takes your screen — no fade to black, no HUD drop, no cursor, no waiting. Everything the game does overnight still happens: employees become unpaid for the new day, you wake at full health, wanted levels clear, NPCs revive, machines tick over, and the game saves. Applies while the summary is not being shown as a popup; see `EnableSilentSleep`.
-- **Rank-ups and region unlocks are content, not interruptions:** the vanilla full-screen rank-up and region-unlocked screens used to seize the game at 07:00. They are now reported as lines in the Summary app instead — including which rank you reached and what it unlocked.
+- **Rank-ups, region unlocks and special customer notices are content, not interruptions:** the vanilla full-screen rank-up, region-unlocked and incoming-special-customer screens would seize the game at 07:00. They are reported as lines in the Summary app instead — including which rank you reached and what it unlocked.
 - **Sleep Prompt Suppression:** Hides the on‑screen sleep prompt (unless you disable full feature set).
 - **Local Multiplayer (Mono build only, off by default):** a second copy of the game on the same PC can join your session with no second Steam account. See below.
 - **Multiplier Only Mode:** `TimeMultiplierOnlyMode = true` limits the mod to *only* enforcing the day speed multiplier (disables 4AM bypass, awake summary injection, sleep prompt hiding) for a minimal footprint.
@@ -30,22 +30,22 @@ Keys:
 - `EnableSilentSleep=true` — run the nightly changeover with no screen takeover at all: no fade to black, no HUD drop, no cursor, no waiting. Everything the game does overnight still happens, the daily save included. Only applies when the summary is not being shown as a popup (i.e. the phone app is active, or you set `EnableDailySummaryAwake=false`); otherwise you get the normal sleep screen, because the popup needs it.
 - `EnableLocalMultiplayer=false` — **Mono build only.** Lets a second copy of the game on the *same PC* join your session, with no second Steam account. See below.
 - `TimeMultiplierOnlyMode=false` — true means only the speed multiplier is enforced; every other feature is disabled.
-- `ForceDailySummaryWhileInUITime=800` — an HHmm time. Post-sleep menus still open at this point are closed so the day can move on.
+- `ForceDailySummaryWhileInUITime=800` — an HHmm time. Post-sleep menus still open by this time are closed so the day can move on. The clock waits at 07:00 while the sleep screen is up, so this is measured on that paused clock: the default closes them after 90 in-game minutes of waiting.
 - `EnableDebugLogging=false` — extra logging. Turn it on before reporting a bug.
 
 ## Installation
 
 ### 1. Requirements
 - [MelonLoader](https://github.com/LavaGang/MelonLoader/releases) **0.7.3 or newer**
-- Schedule I (legit copy), game version **0.4.6f13**
-- **SteamNetworkLib** by ifBars, **1.5.0 or newer** — required for multiplayer time sync. A mod manager installs it for you; if you install by hand, take the copy that matches your game build:
+- Schedule I (legit copy), game version **0.4.7f12**
+- **SteamNetworkLib** by ifBars, **1.6.0 or newer** — required for multiplayer time sync. A mod manager installs it for you; if you install by hand, take the copy that matches your game build:
   - [SteamNetworkLib_IL2Cpp](https://thunderstore.io/c/schedule-i/p/ifBars/SteamNetworkLib_Il2Cpp/)
   - [SteamNetworkLib_Mono](https://thunderstore.io/c/schedule-i/p/ifBars/SteamNetworkLib_Mono/)
   - On Nexus instead: <https://www.nexusmods.com/schedule1/mods/1396>
 
   Without it the mod still loads and single-player is unaffected, but time will not sync between players and nothing on screen says why.
 
-- **S1API_Forked** by ifBars (KaBooMa's original, forked), **3.2.0 or newer** — powers the Daily Summary phone app. A mod manager installs it for you.
+- **S1API_Forked** by ifBars (KaBooMa's original, forked), **3.2.1 or newer** — powers the Daily Summary phone app. A mod manager installs it for you.
   - [S1API_Forked on Thunderstore](https://thunderstore.io/c/schedule-i/p/ifBars/S1API_Forked/)
   - On Nexus instead: <https://www.nexusmods.com/schedule1/mods/1194>
 
@@ -122,10 +122,11 @@ is unaffected, but clocks drift apart and nothing on screen says why.
 ## Compatibility
 - Harmony patches, for diagnosing conflicts:
   - `TimeManager.RpcLogic___PassMinute_Client_3316948804` (prefix & postfix) — the main one
-  - `TimeManager.SkipForwardToTime` (prefix), `TimeManager.StartSleep` and `TimeManager.SetHostSleepDone` (postfix, logging only)
-  - `SleepCanvas.SleepStart` (prefix) and `SleepCanvas.AddPostSleepEvent` (prefix)
-  - `DailySummary.Open`, `DailySummary.Close` and `DailySummary.ClearStats` (all prefix)
-  - `RankUpCanvas.StartEvent` (prefix)
+  - `SleepController.RpcLogic___StartSleep_2166136261` (prefix)
+  - `MonoState.PushToDefaultParent` and `MonoState.PopFromDefaultParent` (prefix; only ever act on the sleep screen's state)
+  - `BlackOverlay.Open`, `SleepMessageInterface.Open`, `SleepMessageInterface.Close` and `PlayerCamera.StopTransformOverride` (prefix; only act during a silent sleep)
+  - `DailySummary.StartEvent` and `DailySummary.SleepEnd` (prefix)
+  - `RankUpCanvas.StartEvent`, `IncomingSpecialCustomerInfoPopup.StartEvent`, `SleepMessage.StartEvent` and `SpecialCustomerCutscene.StartEvent` (prefix)
   - `RegionUnlockedCanvas.StartEvent` (prefix) and `RegionUnlockedCanvas.QueueUnlocked` (postfix)
   - `HUD.Update` (postfix)
 - May conflict with other mods that:

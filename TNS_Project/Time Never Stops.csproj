@@ -1043,7 +1043,7 @@
 
 	<!--Packages-->
 	<ItemGroup>
-		<PackageReference Include="Krafs.Publicizer" Version="2.3.0">
+		<PackageReference Include="Krafs.Publicizer" Version="2.3.2">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
@@ -1064,7 +1064,7 @@
 			would be copied into our output and end up shipped inside our zips, shadowing the
 			player's real install.
 		-->
-		<PackageReference Include="S1API.Forked" Version="3.2.0" ExcludeAssets="runtime" />
+		<PackageReference Include="S1API.Forked" Version="3.2.1" ExcludeAssets="runtime" />
 	</ItemGroup>
 	
 	<!--SteamNetworkLib Reference-->

@@ -60,8 +60,8 @@ namespace Time_Never_Stops
     /// `TimeSyncManager` and its four `__tns_*` lobby-data keys never initialise. The clock still
     /// stays in step, because that is carried by the game's own `PassMinute_Client` ObserversRpc
     /// rather than by us. What a loopback session DOES cover is everything sleep-related —
-    /// `StartSleep`, `SetHostSleepDone` and the whole silent-sleep flow are FishNet RPCs and ride
-    /// whatever transport is active. `Core.IsHost` is `Player.Local.IsHost`, FishNet's own
+    /// `SleepController.StartSleep` and its `IsHostReadyToProceed` SyncVar (0.4.7) are FishNet
+    /// traffic and ride whatever transport is active. `Core.IsHost` is `Player.Local.IsHost`, FishNet's own
     /// server+client test, and resolves correctly on both instances.
     /// </summary>
     internal static class LocalMultiplayer
