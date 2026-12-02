@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed reloading a save from the main menu sometimes silently skipping the rest of the day to 7:00 AM the next morning and expiring active deals.
+
 ## [1.5.1] - Schedule I 0.4.7 Update - 2026-10-15
 
 ### Added

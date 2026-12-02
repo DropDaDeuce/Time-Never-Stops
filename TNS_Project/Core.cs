@@ -431,6 +431,11 @@ namespace Time_Never_Stops
 
                 // Drop any loopback listener state with the session that owned it.
                 LocalMultiplayer.Reset();
+
+                // Clear per-session rollover and night latches so reloading a save starts fresh
+                // instead of comparing the loaded clock against the previous session's lastHHmm.
+                SleepFlow.Reset();
+                Patch_Tick_XPMenu.Reset();
             }
             else if (sceneName == "Main" && !_timeSyncInitialized && !_timeSyncRetrying)
             {
@@ -723,6 +728,18 @@ namespace Time_Never_Stops
             startupSkip = true;
         }
 
+        internal static void Reset()
+        {
+            firedToday = false;
+            lastHHmm = 0;
+            lastHH = -1;
+            suppressForSleep = false;
+            startupSkip = true;
+            lastElapsedDays = -1;
+            wouldFreeze = false;
+            TNSLog.Debug("Patch_Tick_XPMenu.Reset: rollover state cleared for next session.");
+        }
+
         private static bool IsDailySummaryOpen()
         {
             try
@@ -881,7 +898,20 @@ namespace Time_Never_Stops
             }
 
             if (!firedToday && hhmm > 658 && __instance.ElapsedDays > 0)
-                TriggerDayRollover(__instance);
+            {
+                // A night started past WakeTime (07:00) skips backwards to 07:00 and adds a
+                // phantom day (see SleepFlow.ShouldHoldClock), so only trigger inside 06:59-07:00.
+                if (hhmm <= SleepFlow.WakeTime)
+                {
+                    TriggerDayRollover(__instance);
+                }
+                else
+                {
+                    firedToday = true;
+                    TNSLog.Debug($"Skipping day rollover: t={hhmm:D4} is past wake time ({SleepFlow.WakeTime:D4}); " +
+                                 "calling StartSleep now would skip the rest of the day.");
+                }
+            }
 
             lastHHmm = hhmm;
         }
@@ -1265,6 +1295,23 @@ namespace Time_Never_Stops
         private static int _heldMinutes;
         private static int _heldAt = -1;
         private static bool _valveDone;
+
+        internal static void Reset()
+        {
+            NightOpen = false;
+            SilentSleepEngaged = false;
+            SleepingStatePushSkipped = false;
+            SleepMessageOpenSkipped = false;
+            CameraTakenBySleep = false;
+            SleepEndReached = false;
+            _startDay = -1;
+            _startTime = -1;
+            _wakeDay = -1;
+            _heldMinutes = 0;
+            _heldAt = -1;
+            _valveDone = false;
+            TNSLog.Debug("SleepFlow.Reset: night state cleared for next session.");
+        }
 
         internal static bool IsSleepInProgress
         {
