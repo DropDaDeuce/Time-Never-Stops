@@ -16,7 +16,7 @@ and tested against; newer is fine.
   MelonLoader        0.7.3+   REQUIRED. Not on Nexus - see step 1.
   SteamNetworkLib    1.6.0+   Required for MULTIPLAYER only. Must match your build
                               (Mono or IL2CPP) - see step 1b.
-  S1API (Forked)     3.2.1+   Needed for the Daily Summary phone app. One download
+  S1API (Forked)     3.2.4+   Needed for the Daily Summary phone app. One download
                               covers both builds - see step 1c.
 
   Schedule I game version 0.4.7f12.
@@ -42,7 +42,7 @@ time syncing between players, and nothing on screen tells you that is why. The c
 drift apart.
 
 
-STEP 1c - S1API (FORKED) 3.2.1+ (for the Daily Summary phone app)
+STEP 1c - S1API (FORKED) 3.2.4+ (for the Daily Summary phone app)
 -----------------------------------------------------------------
   https://www.nexusmods.com/schedule1/mods/1194
 

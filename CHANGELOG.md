@@ -1,10 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [1.5.2] - Save Reload Fix - 2026-12-02
+
+### Changed
+
+- Updated the required S1API to 3.2.4.
 
 ### Fixed
 
-- Fixed reloading a save from the main menu sometimes silently skipping the rest of the day to 7:00 AM the next morning and expiring active deals.
+- Fixed reloading a save sometimes skipping ahead to the next morning.
+
+### Notes
+
+- Thank you Nhorgl for finding this bug and sending in the fix!
 
 ## [1.5.1] - Schedule I 0.4.7 Update - 2026-10-15
 

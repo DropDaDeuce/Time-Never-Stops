@@ -45,7 +45,7 @@ Keys:
 
   Without it the mod still loads and single-player is unaffected, but time will not sync between players and nothing on screen says why.
 
-- **S1API_Forked** by ifBars (KaBooMa's original, forked), **3.2.1 or newer** — powers the Daily Summary phone app. A mod manager installs it for you.
+- **S1API_Forked** by ifBars (KaBooMa's original, forked), **3.2.4 or newer** — powers the Daily Summary phone app. A mod manager installs it for you.
   - [S1API_Forked on Thunderstore](https://thunderstore.io/c/schedule-i/p/ifBars/S1API_Forked/)
   - On Nexus instead: <https://www.nexusmods.com/schedule1/mods/1194>
 
